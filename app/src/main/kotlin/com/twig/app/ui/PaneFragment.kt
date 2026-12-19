@@ -3544,9 +3544,9 @@ class PaneFragment : Fragment() {
         val actions = ArrayList<MenuAct>()
         addSelectionReview(actions)
         if (file.isDir && file.isReadable && !file.isSymbolicLink) {
-            actions.item("Planifier les miniatures (Wi-Fi + charge)", R.drawable.ic_file_image) {
+            actions.item("Synchroniser automatiquement les miniatures (Wi-Fi)", R.drawable.ic_file_image) {
                 val ok = runCatching { ThumbnailAutoJob.enable(requireContext(), file) }.getOrDefault(false)
-                toast(if (ok) "Préchargement quotidien planifié" else "Planification impossible")
+                toast(if (ok) "Synchronisation automatique activée" else "Planification impossible")
             }
             actions.item("Annuler le préchargement planifié", R.drawable.ic_refresh) {
                 runCatching { ThumbnailAutoJob.disable(requireContext(), file) }
