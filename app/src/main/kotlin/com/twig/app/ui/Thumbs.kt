@@ -630,14 +630,39 @@ object Thumbs {
         return d.joinToString("") { "%02x".format(it) }
     }
 
-    private fun diskDir(ctx: Context): File = File(ctx.cacheDir, "thumbs").apply { mkdirs() }
+    private fun diskDir(ctx: Context): File = File(ctx.cacheDir, "thumbs_encrypted_v1").apply { mkdirs() }
+
+    // Dedicated key; never exported or stored alongside thumbnails.
+    @Synchronized
+    private fun thumbnailKey(): javax.crypto.SecretKey {
+        val alias = "twig_plus_thumbnail_cache_v1"
+        val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(alias, null) as? javax.crypto.SecretKey)?.let { return it }
+        return javax.crypto.KeyGenerator.getInstance("AES", "AndroidKeyStore").apply {
+            init(android.security.keystore.KeyGenParameterSpec.Builder(
+                alias, android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or
+                    android.security.keystore.KeyProperties.PURPOSE_DECRYPT
+            ).setKeySize(256)
+                .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build())
+        }.generateKey()
+    }
 
     private fun readDisk(ctx: Context, key: String): Bitmap? {
         val disk = File(diskDir(ctx), key)
-        if (!disk.isFile) return null
-        return BitmapFactory.decodeFile(disk.path)?.also {
-            disk.setLastModified(System.currentTimeMillis()) // Disk LRU: record one use.
-        }
+        if (!disk.isFile || disk.length() !in 29L..(4L * 1024 * 1024)) return null
+        return runCatching {
+            val bytes = disk.readBytes()
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, thumbnailKey(),
+                javax.crypto.spec.GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
+            cipher.updateAAD(key.toByteArray(Charsets.UTF_8))
+            val plain = cipher.doFinal(bytes.copyOfRange(12, bytes.size))
+            BitmapFactory.decodeByteArray(plain, 0, plain.size)?.also {
+                disk.setLastModified(System.currentTimeMillis())
+            }
+        }.getOrNull()
     }
 
     private fun load(ctx: Context, file: XFile, key: String): Bitmap? =
@@ -702,7 +727,19 @@ object Thumbs {
             val pending = File.createTempFile("thumb-", ".tmp", dir)
             try {
                 val format = if (bitmap.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-                val written = pending.outputStream().use { bitmap.compress(format, 85, it) }
+                val plain = ByteArrayOutputStream()
+                val written = bitmap.compress(format, 85, plain)
+                if (written) {
+                    val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, thumbnailKey())
+                    cipher.updateAAD(key.toByteArray(Charsets.UTF_8))
+                    require(cipher.iv.size == 12)
+                    val encrypted = cipher.doFinal(plain.toByteArray())
+                    pending.outputStream().use {
+                        it.write(cipher.iv)
+                        it.write(encrypted)
+                    }
+                }
                 if (written) pending.renameTo(File(dir, key))
             } finally {
                 pending.delete()
