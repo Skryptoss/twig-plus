@@ -511,6 +511,25 @@ object Thumbs {
         }
     }
 
+    /**
+     * Prewarm one thumbnail without an ImageView. Call from a background thread.
+     * Persist even small images and memory-cache hits for subsequent sessions.
+     * Returns false for unsupported files or unsuccessful writes.
+     */
+    internal fun prewarm(context: Context, file: XFile): Boolean {
+        val ctx = context.applicationContext
+        if (!canThumb(file) || !eligible(ctx, file)) return false
+        val key = keyOf(file)
+        if (readDisk(ctx, key) != null) return true
+        if (recentlyFailed(ctx, key)) return false
+        trimIfNeeded(ctx)
+        val bitmap = runCatching { mem.get(key) ?: load(ctx, file, key) }.getOrNull()
+            ?: return false
+        mem.put(key, bitmap)
+        if (!File(diskDir(ctx), key).isFile) writeDisk(ctx, key, bitmap)
+        return File(diskDir(ctx), key).isFile
+    }
+
     // ---- Internals ----
 
     private fun fillHtmlFavicon(view: ImageView, bitmap: Bitmap) {
