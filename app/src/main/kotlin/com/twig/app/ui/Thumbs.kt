@@ -155,7 +155,18 @@ object Thumbs {
     private const val MAX_EDGE = 320
     private const val HEAD_BYTES = 256 * 1024 // EXIF embedded thumbnail: read the file head only.
     private const val NET_DECODE_CAP = 64L * 1024 * 1024 // Size cap for decoding whole network images.
-    private const val DISK_CAP = 1024L * 1024 * 1024 // Disk cache cap (LRU-trim to 80% when exceeded).
+    internal val cacheOptionsMiB = listOf(100, 256, 512, 1024, 2048, 5120, 10240)
+    internal fun cacheLimitMiB(ctx: Context): Int =
+        ctx.getSharedPreferences("twig_plus_thumbnails", Context.MODE_PRIVATE)
+            .getInt("cache_limit_mib", 1024).let { if (it in cacheOptionsMiB) it else 1024 }
+
+    internal fun setCacheLimitMiB(ctx: Context, mib: Int) {
+        require(mib in cacheOptionsMiB)
+        ctx.getSharedPreferences("twig_plus_thumbnails", Context.MODE_PRIVATE)
+            .edit().putInt("cache_limit_mib", mib).apply()
+        val app = ctx.applicationContext
+        Thread { runCatching { trim(diskDir(app), cacheLimitMiB(app) * 1024L * 1024) } }.start()
+    }
     private const val FAIL_COOLDOWN_MS = 60_000L // Failure cooldown: don't retry within, allow retry after.
 
     /** Read buffer for whole network downloads. **This is empirically the key
@@ -2193,18 +2204,19 @@ object Thumbs {
         val now = SystemClock.elapsedRealtime()
         if (now - lastTrimAt > TRIM_INTERVAL_MS) {
             lastTrimAt = now
-            runCatching { trim(diskDir(ctx)) }
+            runCatching { trim(diskDir(ctx), cacheLimitMiB(ctx) * 1024L * 1024) }
         }
     }
 
-    private fun trim(dir: File) {
-        val files = dir.listFiles() ?: return
+    @Synchronized
+    private fun trim(dir: File, cap: Long) {
+        val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") } ?: return
         var total = files.sumOf { it.length() }
-        if (total <= DISK_CAP) return
+        if (total <= cap) return
         for (f in files.sortedBy { it.lastModified() }) {
-            total -= f.length()
-            f.delete()
-            if (total <= DISK_CAP * 8 / 10) break
+            val size = f.length()
+            if (f.delete()) total -= size
+            if (total <= cap * 8 / 10) break
         }
     }
 }
