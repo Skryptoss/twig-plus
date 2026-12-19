@@ -50,6 +50,8 @@ class ThumbnailAutoJob : JobService() {
                         else runCatching { Thumbs.prewarm(applicationContext, file) }
                     }
                 }
+            } catch (_: Exception) {
+                // The next periodic execution retries transient connection failures.
             } finally {
                 if (!stop.get()) jobFinished(params, false)
             }
@@ -103,9 +105,9 @@ class ThumbnailAutoJob : JobService() {
             val scheduler = ctx.getSystemService(JobScheduler::class.java)
             val result = scheduler.schedule(JobInfo.Builder(ID, ComponentName(ctx, ThumbnailAutoJob::class.java))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
-                .setRequiresCharging(true)
+                .setRequiresCharging(false)
                 .setPersisted(true)
-                .setPeriodic(24 * 60 * 60 * 1000L)
+                .setPeriodic(15 * 60 * 1000L)
                 .build())
             if (result != JobScheduler.RESULT_SUCCESS) saveRoots(ctx, old)
             return result == JobScheduler.RESULT_SUCCESS
