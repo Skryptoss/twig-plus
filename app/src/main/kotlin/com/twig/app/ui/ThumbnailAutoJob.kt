@@ -17,7 +17,8 @@ class ThumbnailAutoJob : JobService() {
     private var cancellation: AtomicBoolean? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
-        val root = selected ?: return false
+        val roots = runCatching { readRoots(this) }.getOrNull().orEmpty()
+        if (roots.isEmpty()) return false
         val stop = AtomicBoolean(false)
         cancellation = stop
         Thread {
@@ -31,7 +32,13 @@ class ThumbnailAutoJob : JobService() {
                 }
                 val queue = java.util.ArrayDeque<XFile>()
                 val visited = HashSet<String>()
-                queue.add(root)
+                for (root in roots) {
+                    if (!ready()) break
+                    val conn = com.twig.app.Connections.find(this, root.first) ?: continue
+                    if (conn.type != "webdav") continue
+                    val scheme = runCatching { com.twig.app.Connections.ensure(this, conn) }.getOrNull() ?: continue
+                    queue.add(XFile(scheme, root.second, true))
+                }
                 while (queue.isNotEmpty() && ready()) {
                     val dir = queue.removeFirst()
                     if (!visited.add(dir.toUri())) continue
@@ -57,22 +64,57 @@ class ThumbnailAutoJob : JobService() {
 
     companion object {
         private const val ID = 4392
-        @Volatile private var selected: XFile? = null
-        internal fun enable(ctx: Context, root: XFile): Boolean {
+        private fun file(ctx: Context) = android.util.AtomicFile(java.io.File(ctx.noBackupFilesDir, "thumbnail_auto_roots"))
+        @Synchronized private fun key(): javax.crypto.SecretKey {
+            val alias = "twig_plus_auto_roots_v1"
+            val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            return (ks.getKey(alias, null) as? javax.crypto.SecretKey)
+                ?: javax.crypto.KeyGenerator.getInstance("AES", "AndroidKeyStore").apply {
+                    init(android.security.keystore.KeyGenParameterSpec.Builder(alias,
+                        android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+                        .setKeySize(256).setBlockModes("GCM").setEncryptionPaddings("NoPadding").build())
+                }.generateKey()
+        }
+        @Synchronized private fun readRoots(ctx: Context): List<Pair<String, String>> {
+            val f = file(ctx)
+            if (!f.baseFile.exists()) return emptyList()
+            val b = f.readFully()
+            val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(javax.crypto.Cipher.DECRYPT_MODE, key(), javax.crypto.spec.GCMParameterSpec(128, b.copyOfRange(0, 12)))
+            val a = org.json.JSONArray(String(c.doFinal(b.copyOfRange(12, b.size)), Charsets.UTF_8))
+            return (0 until a.length()).map { a.getJSONArray(it).let { p -> p.getString(0) to p.getString(1) } }
+        }
+        @Synchronized private fun saveRoots(ctx: Context, roots: List<Pair<String, String>>) {
+            val a = org.json.JSONArray()
+            roots.forEach { a.put(org.json.JSONArray().put(it.first).put(it.second)) }
+            val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(javax.crypto.Cipher.ENCRYPT_MODE, key())
+            require(c.iv.size == 12)
+            val bytes = c.iv + c.doFinal(a.toString().toByteArray(Charsets.UTF_8))
+            val f = file(ctx)
+            val out = f.startWrite()
+            try { out.write(bytes); f.finishWrite(out) } catch (e: Exception) { f.failWrite(out); throw e }
+        }
+        @Synchronized internal fun enable(ctx: Context, root: XFile): Boolean {
             require(root.isDir)
-            selected = root
+            val conn = com.twig.app.Connections.ofScheme(root.scheme)?.takeIf { it.type == "webdav" } ?: return false
+            val old = readRoots(ctx)
+            saveRoots(ctx, (old + (conn.label() to root.path)).distinct())
             val scheduler = ctx.getSystemService(JobScheduler::class.java)
             val result = scheduler.schedule(JobInfo.Builder(ID, ComponentName(ctx, ThumbnailAutoJob::class.java))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
                 .setRequiresCharging(true)
+                .setPersisted(true)
                 .setPeriodic(24 * 60 * 60 * 1000L)
                 .build())
-            if (result != JobScheduler.RESULT_SUCCESS) selected = null
+            if (result != JobScheduler.RESULT_SUCCESS) saveRoots(ctx, old)
             return result == JobScheduler.RESULT_SUCCESS
         }
-        internal fun disable(ctx: Context) {
-            selected = null
-            ctx.getSystemService(JobScheduler::class.java).cancel(ID)
+        @Synchronized internal fun disable(ctx: Context, root: XFile) {
+            val conn = com.twig.app.Connections.ofScheme(root.scheme) ?: return
+            val remaining = readRoots(ctx).filterNot { it == (conn.label() to root.path) }
+            saveRoots(ctx, remaining)
+            if (remaining.isEmpty()) ctx.getSystemService(JobScheduler::class.java).cancel(ID)
         }
     }
 }
