@@ -562,7 +562,7 @@ object Prefs {
         sp(ctx).edit().putBoolean("auto_next_ep", on).apply()
     }
 
-    fun thumbs(ctx: Context): Boolean = sp(ctx).getBoolean("thumbs_on", false)
+    fun thumbs(ctx: Context): Boolean = sp(ctx).getBoolean("thumbs_on", true)
 
     fun setThumbs(ctx: Context, on: Boolean) {
         sp(ctx).edit().putBoolean("thumbs_on", on).apply()
@@ -600,14 +600,14 @@ object Prefs {
 
     /** Generate thumbnails for network files (download full file, decode), default off;
      * when off, still reads EXIF-embedded thumbnails. */
-    fun thumbsNetwork(ctx: Context): Boolean = sp(ctx).getBoolean("thumbs_network", false)
+    fun thumbsNetwork(ctx: Context): Boolean = sp(ctx).getBoolean("thumbs_network", true)
 
     fun setThumbsNetwork(ctx: Context, on: Boolean) {
         sp(ctx).edit().putBoolean("thumbs_network", on).apply()
     }
 
     /** Prefer embedded (EXIF) thumbnails, default off (embedded ones are small and look blurry when upscaled). */
-    fun thumbsEmbedded(ctx: Context): Boolean = sp(ctx).getBoolean("thumbs_embedded", false)
+    fun thumbsEmbedded(ctx: Context): Boolean = sp(ctx).getBoolean("thumbs_embedded", true)
 
     fun setThumbsEmbedded(ctx: Context, on: Boolean) {
         sp(ctx).edit().putBoolean("thumbs_embedded", on).apply()
