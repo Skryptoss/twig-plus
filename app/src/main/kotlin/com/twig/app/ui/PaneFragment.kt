@@ -3457,21 +3457,6 @@ class PaneFragment : Fragment() {
                 refreshThumb(listOf(file))
             }
         }
-        if (file.isDir && !file.isSymbolicLink) {
-            actions.item("Planifier les miniatures (Wi-Fi + charge)", R.drawable.ic_file_image) {
-                val ok = runCatching { ThumbnailAutoJob.enable(requireContext(), file) }.getOrDefault(false)
-                toast(if (ok) "Préchargement quotidien planifié" else "Planification impossible")
-            }
-            actions.item("Annuler le préchargement planifié", R.drawable.ic_refresh) {
-                ThumbnailAutoJob.disable(requireContext(), file)
-                toast("Planification annulée")
-            }
-            actions.item("Précharger les miniatures (Wi-Fi)", R.drawable.ic_file_image) {
-                runCatching { ThumbnailScanService.start(requireContext(), file) }
-                    .onSuccess { toast("Préchargement demandé") }
-                    .onFailure { toast("Impossible de démarrer le préchargement") }
-            }
-        }
         if (file.isDir) {
             actions.item(getString(R.string.action_refresh), R.drawable.ic_refresh) { viewModel.refreshNode(node) }
             actions.item(getString(R.string.action_search), R.drawable.ic_search) { promptSearch(file) }
@@ -3558,6 +3543,22 @@ class PaneFragment : Fragment() {
     ): ArrayList<MenuAct> {
         val actions = ArrayList<MenuAct>()
         addSelectionReview(actions)
+        if (file.isDir && file.isReadable && !file.isSymbolicLink) {
+            actions.item("Planifier les miniatures (Wi-Fi + charge)", R.drawable.ic_file_image) {
+                val ok = runCatching { ThumbnailAutoJob.enable(requireContext(), file) }.getOrDefault(false)
+                toast(if (ok) "Préchargement quotidien planifié" else "Planification impossible")
+            }
+            actions.item("Annuler le préchargement planifié", R.drawable.ic_refresh) {
+                runCatching { ThumbnailAutoJob.disable(requireContext(), file) }
+                    .onSuccess { toast("Planification annulée") }
+                    .onFailure { toast("Annulation impossible") }
+            }
+            actions.item("Précharger les miniatures (Wi-Fi)", R.drawable.ic_file_image) {
+                runCatching { ThumbnailScanService.start(requireContext(), file) }
+                    .onSuccess { toast("Préchargement demandé") }
+                    .onFailure { toast("Impossible de démarrer le préchargement") }
+            }
+        }
         if (file.isDir) {
             if (com.twig.app.index.FileIndexes.supports(file)) {
                 actions.entryItem(EntryMenuItem.GENERATE_INDEX) { showGenerateIndex(requireActivity(), viewLifecycleOwner, file) }
