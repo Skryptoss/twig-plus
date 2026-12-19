@@ -141,6 +141,7 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
     /** Series queue (episodes of the same show, in order); empty when not computable, in which case the two buttons are not shown. */
     private var queue: List<XFile> = emptyList()
     private var queueIndex = -1
+    private var folderNavigation = false
     private var skipMarks = EpisodeSkip()
     private var headApplied = false
     private var skippedEnding = false
@@ -1875,7 +1876,7 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
                 queue = q
                 queueIndex = idx
                 syncQueueButtons()
-                adoptSeriesKey(q)
+                if (!folderNavigation) adoptSeriesKey(q)
                 loadSkipMarks()
             }
         }.apply { isDaemon = true; name = "twig-queue" }.start()
@@ -1887,6 +1888,12 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
         val parent = runCatching { fs.resolve(file.parentPath) }.getOrNull() ?: return emptyList()
         val sibs = runCatching { fs.list(parent) }.getOrNull()
             ?.filter { !it.isDir && OpenFiles.isVideo(it) } ?: return emptyList()
+        if (Connections.ofScheme(file.scheme)?.type == "webdav") {
+            folderNavigation = true
+            return sibs.filterNot { it.isSymbolicLink }
+                .sortedWith(compareBy<XFile> { it.name.lowercase(java.util.Locale.ROOT) }
+                    .thenBy { it.name }.thenBy { it.path })
+        }
         return com.twig.app.Episodes.queueOf(file, sibs)
     }
 
@@ -1895,8 +1902,8 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
         val has = queueIndex >= 0 && queue.size > 1
         b.btnPrev.visibility = if (has && queueIndex > 0) View.VISIBLE else View.INVISIBLE
         b.btnNext.visibility = if (has && queueIndex < queue.size - 1) View.VISIBLE else View.INVISIBLE
-        b.btnSkipHead.visibility = if (has) View.VISIBLE else View.GONE
-        b.btnSkipTail.visibility = if (has) View.VISIBLE else View.GONE
+        b.btnSkipHead.visibility = if (has && !folderNavigation) View.VISIBLE else View.GONE
+        b.btnSkipTail.visibility = if (has && !folderNavigation) View.VISIBLE else View.GONE
         b.controls.post { arrangePlaybackButtons() }
     }
 
@@ -1922,7 +1929,7 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
     }
 
     private fun skipScope(): String? {
-        if (queue.size < 2 || queueIndex < 0) return null
+        if (folderNavigation || queue.size < 2 || queueIndex < 0) return null
         return seriesKeyFor(file)?.let { MediaPrefStore.seriesKey(it) }
     }
 
