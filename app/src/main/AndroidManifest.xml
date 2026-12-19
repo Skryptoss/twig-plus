@@ -239,6 +239,10 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:label="@string/music_playlists" />
 
+        <service android:name=".ui.ThumbnailAutoJob"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="true" />
+
         <service android:name=".ui.ThumbnailScanService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
