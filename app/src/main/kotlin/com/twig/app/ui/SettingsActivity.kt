@@ -391,6 +391,19 @@ class SettingsActivity : TwigActivity() {
             get = { Prefs.thumbsPlaybackProgress(this) },
             set = { Prefs.setThumbsPlaybackProgress(this, it) },
         )
+        thumbRows += actionRow("Capacité du cache des miniatures", Format.size(Thumbs.cacheLimitMiB(this) * 1024L * 1024)) { subtitle ->
+            val options = Thumbs.cacheOptionsMiB
+            val labels = options.map { Format.size(it * 1024L * 1024) }.toTypedArray()
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Capacité du cache des miniatures")
+                .setSingleChoiceItems(labels, options.indexOf(Thumbs.cacheLimitMiB(this))) { dialog, which ->
+                    Thumbs.setCacheLimitMiB(this, options[which])
+                    subtitle.text = labels[which]
+                    dialog.dismiss()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
         thumbRows += actionRow(getString(R.string.settings_clear_thumbs_cache), Format.size(Thumbs.cacheBytes(this))) { subtitle ->
             Thumbs.clearCache(this)
             subtitle.text = Format.size(0)
