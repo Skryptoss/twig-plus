@@ -3457,6 +3457,13 @@ class PaneFragment : Fragment() {
                 refreshThumb(listOf(file))
             }
         }
+        if (file.isDir && !file.isSymbolicLink) {
+            actions.item("Précharger les miniatures (Wi-Fi)", R.drawable.ic_file_image) {
+                runCatching { ThumbnailScanService.start(requireContext(), file) }
+                    .onSuccess { toast("Préchargement demandé") }
+                    .onFailure { toast("Impossible de démarrer le préchargement") }
+            }
+        }
         if (file.isDir) {
             actions.item(getString(R.string.action_refresh), R.drawable.ic_refresh) { viewModel.refreshNode(node) }
             actions.item(getString(R.string.action_search), R.drawable.ic_search) { promptSearch(file) }
