@@ -86,22 +86,37 @@ class ThumbnailScanService : Service() {
             try {
                 val dirs = java.util.ArrayDeque<XFile>()
                 val visited = HashSet<String>()
+                // Store only keyed digests, not remote paths or connection details.
+                val prefs = getSharedPreferences("twig_plus_scan_progress", MODE_PRIVATE)
+                val rootKey = progressKey(root.toUri())
+                val completed = prefs.getStringSet(rootKey, emptySet()).orEmpty().toMutableSet()
+                var incomplete = false
                 dirs.add(root)
                 while (dirs.isNotEmpty() && awaitReady()) {
                     val dir = dirs.removeLast()
                     if (!visited.add(dir.path)) continue
+                    val dirKey = progressKey(dir.toUri())
                     val files = try { FsRegistry.of(dir).list(dir) }
-                        catch (_: Exception) { errors++; continue }
+                        catch (_: Exception) { errors++; incomplete = true; continue }
+                    var directoryComplete = true
+                    val skipFiles = dirKey in completed
                     for (file in files) {
-                        if (!awaitReady()) break
+                        if (!awaitReady()) { directoryComplete = false; break }
                         if (file.isSymbolicLink) continue
                         if (file.isDir) dirs.add(file)
-                        else {
+                        else if (!skipFiles) {
                             scanned++
                             if (runCatching { Thumbs.prewarm(applicationContext, file) }.getOrDefault(false)) cached++
                             if (scanned % 5 == 0 && !paused) manager.notify(ID, notification(progress()))
                         }
                     }
+                    if (directoryComplete && !cancelled.get() && wifi()) {
+                        completed.add(dirKey)
+                        prefs.edit().putStringSet(rootKey, HashSet(completed)).commit()
+                    }
+                }
+                if (!incomplete && dirs.isEmpty() && !cancelled.get() && wifi()) {
+                    prefs.edit().remove(rootKey).commit()
                 }
             } finally {
                 finishing = true
@@ -112,6 +127,22 @@ class ThumbnailScanService : Service() {
             }
         }.apply { start() }
         return START_NOT_STICKY
+    }
+
+    @Synchronized
+    private fun progressKey(value: String): String {
+        val alias = "twig_plus_scan_progress_hmac_v1"
+        val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val key = (store.getKey(alias, null) as? javax.crypto.SecretKey)
+            ?: javax.crypto.KeyGenerator.getInstance("HmacSHA256", "AndroidKeyStore").apply {
+                init(android.security.keystore.KeyGenParameterSpec.Builder(
+                    alias, android.security.keystore.KeyProperties.PURPOSE_SIGN
+                ).setDigests(android.security.keystore.KeyProperties.DIGEST_SHA256).build())
+            }.generateKey()
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(key)
+        return android.util.Base64.encodeToString(mac.doFinal(value.toByteArray(Charsets.UTF_8)),
+            android.util.Base64.NO_WRAP)
     }
 
     private fun progress() = "$cached miniatures / $scanned fichiers"
