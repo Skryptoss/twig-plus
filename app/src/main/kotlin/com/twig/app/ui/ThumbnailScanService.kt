@@ -69,7 +69,7 @@ class ThumbnailScanService : Service() {
                 return START_NOT_STICKY
             }
         }
-        if (worker != null) return START_NOT_STICKY
+        if (worker != null) { pending = null; return START_NOT_STICKY }
         val root = pending
         pending = null
         if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(
@@ -99,12 +99,11 @@ class ThumbnailScanService : Service() {
                     val files = try { FsRegistry.of(dir).list(dir) }
                         catch (_: Exception) { errors++; incomplete = true; continue }
                     var directoryComplete = true
-                    val skipFiles = dirKey in completed
                     for (file in files) {
                         if (!awaitReady()) { directoryComplete = false; break }
                         if (file.isSymbolicLink) continue
                         if (file.isDir) dirs.add(file)
-                        else if (!skipFiles) {
+                        else {
                             scanned++
                             if (runCatching { Thumbs.prewarm(applicationContext, file) }.getOrDefault(false)) cached++
                             if (scanned % 5 == 0 && !paused) manager.notify(ID, notification(progress()))
@@ -118,6 +117,8 @@ class ThumbnailScanService : Service() {
                 if (!incomplete && dirs.isEmpty() && !cancelled.get() && wifi()) {
                     prefs.edit().remove(rootKey).commit()
                 }
+            } catch (_: Exception) {
+                errors++
             } finally {
                 finishing = true
                 Handler(Looper.getMainLooper()).post {
