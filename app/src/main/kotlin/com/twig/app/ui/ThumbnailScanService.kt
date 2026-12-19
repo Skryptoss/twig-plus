@@ -21,14 +21,20 @@ class ThumbnailScanService : Service() {
     @Volatile private var scanned = 0
     @Volatile private var cached = 0
     private var errors = 0
+    private var skipped = 0
+    private var outcome = "Terminé"
     private val manager get() = getSystemService(NotificationManager::class.java)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun wifi(): Boolean {
         val cm = getSystemService(ConnectivityManager::class.java)
-        return cm.getNetworkCapabilities(cm.activeNetwork)
-            ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val active = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return active.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            (active.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                !active.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+                active.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
+                cm.allNetworks.any { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true })
     }
 
     private fun notification(message: String): Notification {
@@ -76,6 +82,8 @@ class ThumbnailScanService : Service() {
             NotificationChannel(CHANNEL, "Miniatures", NotificationManager.IMPORTANCE_LOW))
         startForeground(ID, notification("Préparation"))
         if (root == null || !wifi()) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            report(if (root == null) "Dossier indisponible" else "Wi-Fi non détecté")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -105,7 +113,9 @@ class ThumbnailScanService : Service() {
                         if (file.isDir) dirs.add(file)
                         else {
                             scanned++
-                            if (runCatching { Thumbs.prewarm(applicationContext, file) }.getOrDefault(false)) cached++
+                            if (!runCatching { Thumbs.canThumb(file) }.getOrDefault(false)) skipped++
+                            else if (runCatching { Thumbs.prewarm(applicationContext, file) }.getOrDefault(false)) cached++
+                            else errors++
                             if (scanned % 5 == 0 && !paused) manager.notify(ID, notification(progress()))
                         }
                     }
@@ -117,12 +127,19 @@ class ThumbnailScanService : Service() {
                 if (!incomplete && dirs.isEmpty() && !cancelled.get() && wifi()) {
                     prefs.edit().remove(rootKey).commit()
                 }
+                outcome = when {
+                    cancelled.get() -> "Arrêt demandé"
+                    !wifi() -> "Interrompu : Wi-Fi perdu"
+                    else -> "Terminé"
+                }
             } catch (_: Exception) {
+                outcome = "Interrompu : erreur interne"
                 errors++
             } finally {
                 finishing = true
                 Handler(Looper.getMainLooper()).post {
                     stopForeground(STOP_FOREGROUND_REMOVE)
+                    report(outcome)
                     stopSelf()
                 }
             }
@@ -146,7 +163,16 @@ class ThumbnailScanService : Service() {
             android.util.Base64.NO_WRAP)
     }
 
-    private fun progress() = "$cached miniatures / $scanned fichiers"
+    private fun progress() = "$cached miniatures / $scanned fichiers · $errors erreurs"
+
+    private fun report(reason: String) {
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else Notification.Builder(this)
+        val summary = "$cached disponibles · $errors erreurs · $skipped ignorés · $scanned examinés"
+        manager.notify(ID + 10, builder.setSmallIcon(R.drawable.ic_refresh)
+            .setContentTitle("Twig Plus – $reason").setContentText(summary)
+            .setStyle(Notification.BigTextStyle().bigText(summary))
+            .setVisibility(Notification.VISIBILITY_SECRET).setAutoCancel(true).build())
+    }
 
     private fun awaitReady(): Boolean = synchronized(pauseLock) {
         while (paused && !cancelled.get()) {
