@@ -13,10 +13,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class ThumbnailScanService : Service() {
     private val cancelled = AtomicBoolean(false)
+    private val pauseLock = java.lang.Object()
+    @Volatile private var paused = false
     private var worker: Thread? = null
+    @Volatile private var finishing = false
     private var wakeLock: PowerManager.WakeLock? = null
-    private var scanned = 0
-    private var cached = 0
+    @Volatile private var scanned = 0
+    @Volatile private var cached = 0
     private var errors = 0
     private val manager get() = getSystemService(NotificationManager::class.java)
 
@@ -34,18 +37,37 @@ class ThumbnailScanService : Service() {
         val stop = PendingIntent.getService(this, 0,
             Intent(this, ThumbnailScanService::class.java).setAction(STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val toggle = PendingIntent.getService(this, 1,
+            Intent(this, ThumbnailScanService::class.java).setAction(if (paused) RESUME else PAUSE),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return builder.setSmallIcon(R.drawable.ic_refresh)
             .setContentTitle("Twig Plus – Miniatures")
             .setContentText(message).setVisibility(Notification.VISIBILITY_SECRET)
             .setOnlyAlertOnce(true).setOngoing(true)
+            .addAction(Notification.Action.Builder(null, if (paused) "Reprendre" else "Pause", toggle).build())
             .addAction(Notification.Action.Builder(null, "Arrêter", stop).build())
             .build()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == STOP) {
-            cancelled.set(true)
-            return START_NOT_STICKY
+        when (intent?.action) {
+            STOP -> {
+                synchronized(pauseLock) {
+                    cancelled.set(true)
+                    pauseLock.notifyAll()
+                }
+                return START_NOT_STICKY
+            }
+            PAUSE, RESUME -> {
+                synchronized(pauseLock) {
+                    if (worker != null && !finishing && !cancelled.get()) {
+                        paused = intent.action == PAUSE
+                        pauseLock.notifyAll()
+                        manager.notify(ID, notification(if (paused) "Pause demandée" else progress()))
+                    }
+                }
+                return START_NOT_STICKY
+            }
         }
         if (worker != null) return START_NOT_STICKY
         val root = pending
@@ -65,24 +87,24 @@ class ThumbnailScanService : Service() {
                 val dirs = java.util.ArrayDeque<XFile>()
                 val visited = HashSet<String>()
                 dirs.add(root)
-                while (dirs.isNotEmpty() && !cancelled.get() && wifi()) {
+                while (dirs.isNotEmpty() && awaitReady()) {
                     val dir = dirs.removeLast()
                     if (!visited.add(dir.path)) continue
                     val files = try { FsRegistry.of(dir).list(dir) }
                         catch (_: Exception) { errors++; continue }
                     for (file in files) {
-                        if (cancelled.get() || !wifi()) break
+                        if (!awaitReady()) break
                         if (file.isSymbolicLink) continue
                         if (file.isDir) dirs.add(file)
                         else {
                             scanned++
                             if (runCatching { Thumbs.prewarm(applicationContext, file) }.getOrDefault(false)) cached++
-                            if (scanned % 5 == 0) manager.notify(ID,
-                                notification("$cached miniatures / $scanned fichiers"))
+                            if (scanned % 5 == 0 && !paused) manager.notify(ID, notification(progress()))
                         }
                     }
                 }
             } finally {
+                finishing = true
                 Handler(Looper.getMainLooper()).post {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
@@ -92,15 +114,33 @@ class ThumbnailScanService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun progress() = "$cached miniatures / $scanned fichiers"
+
+    private fun awaitReady(): Boolean = synchronized(pauseLock) {
+        while (paused && !cancelled.get()) {
+            wakeLock?.let { if (it.isHeld) it.release() }
+            manager.notify(ID, notification("En pause · ${progress()}"))
+            pauseLock.wait()
+        }
+        if (cancelled.get() || !wifi()) return@synchronized false
+        wakeLock?.let { if (!it.isHeld) it.acquire(6 * 60 * 60 * 1000L) }
+        true
+    }
+
     override fun onDestroy() {
-        cancelled.set(true)
-        wakeLock?.let { if (it.isHeld) it.release() }
+        synchronized(pauseLock) {
+            cancelled.set(true)
+            pauseLock.notifyAll()
+            wakeLock?.let { if (it.isHeld) it.release() }
+        }
         super.onDestroy()
     }
 
     companion object {
         private const val CHANNEL = "twig_plus_thumbnails"
         private const val ID = 4391
+        private const val PAUSE = "twig.plus.PAUSE_THUMBNAILS"
+        private const val RESUME = "twig.plus.RESUME_THUMBNAILS"
         private const val STOP = "twig.plus.STOP_THUMBNAILS"
         private var pending: XFile? = null
         internal fun start(ctx: Context, root: XFile) {
