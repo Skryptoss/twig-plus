@@ -155,7 +155,7 @@ object Thumbs {
     private const val MAX_EDGE = 320
     private const val HEAD_BYTES = 256 * 1024 // EXIF embedded thumbnail: read the file head only.
     private const val NET_DECODE_CAP = 64L * 1024 * 1024 // Size cap for decoding whole network images.
-    private const val DISK_CAP = 100L * 1024 * 1024 // Disk cache cap (LRU-trim to 80% when exceeded).
+    private const val DISK_CAP = 1024L * 1024 * 1024 // Disk cache cap (LRU-trim to 80% when exceeded).
     private const val FAIL_COOLDOWN_MS = 60_000L // Failure cooldown: don't retry within, allow retry after.
 
     /** Read buffer for whole network downloads. **This is empirically the key
@@ -526,8 +526,8 @@ object Thumbs {
         val bitmap = runCatching { mem.get(key) ?: load(ctx, file, key) }.getOrNull()
             ?: return false
         mem.put(key, bitmap)
-        if (!File(diskDir(ctx), key).isFile) writeDisk(ctx, key, bitmap)
-        return File(diskDir(ctx), key).isFile
+        writeDisk(ctx, key, bitmap)
+        return readDisk(ctx, key) != null
     }
 
     // ---- Internals ----
@@ -630,7 +630,7 @@ object Thumbs {
         return d.joinToString("") { "%02x".format(it) }
     }
 
-    private fun diskDir(ctx: Context): File = File(ctx.cacheDir, "thumbs_encrypted_v1").apply { mkdirs() }
+    private fun diskDir(ctx: Context): File = File(ctx.noBackupFilesDir, "thumbs_encrypted_v1").apply { mkdirs() }
 
     // Dedicated key; never exported or stored alongside thumbnails.
     @Synchronized
