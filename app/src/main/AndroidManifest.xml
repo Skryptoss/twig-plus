@@ -239,6 +239,10 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:label="@string/music_playlists" />
 
+        <service android:name=".ui.ThumbnailScanService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- Music background-playback foreground service -->
         <service
             android:name=".ui.MusicService"
