@@ -391,6 +391,12 @@ class SettingsActivity : TwigActivity() {
             get = { Prefs.thumbsPlaybackProgress(this) },
             set = { Prefs.setThumbsPlaybackProgress(this, it) },
         )
+        thumbRows += switchRow(
+            "Miniatures réseau : cache uniquement",
+            "Affiche les miniatures enregistrées sans génération réseau pendant la navigation. Le préchargement reste actif.",
+            get = { Thumbs.cacheOnly(this) },
+            set = { Thumbs.setCacheOnly(this, it) },
+        )
         thumbRows += actionRow("Capacité du cache des miniatures", Format.size(Thumbs.cacheLimitMiB(this) * 1024L * 1024)) { subtitle ->
             val options = Thumbs.cacheOptionsMiB
             val labels = options.map { Format.size(it * 1024L * 1024) }.toTypedArray()
