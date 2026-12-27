@@ -398,9 +398,6 @@ object Thumbs {
             view.tag = request
             htmlBindings[view] = HtmlBinding(key, request)
             if (failed[key]?.let { System.currentTimeMillis() - it < FAIL_COOLDOWN_MS } == true) return
-        } else if (!indexed) {
-            if (recentlyFailed(ctx, key)) return
-            if (!eligible(ctx, file)) { failed[key] = System.currentTimeMillis(); return }
         }
         view.tag = request
         waiters[request]?.let { it.add(view); return }
@@ -411,7 +408,7 @@ object Thumbs {
                 when {
                     html -> mem.get(key) ?: readDisk(ctx, key)
                     indexed -> loadIndexed(ctx, file, key)
-                    else -> load(ctx, file, key)
+                    else -> mem.get(key) ?: readDisk(ctx, key) ?: if (!recentlyFailed(ctx, key) && eligible(ctx, file) && (!cacheOnly(ctx) || file.scheme in setOf("file", "saf", "trash"))) generateAndCache(ctx, file, key) else null
                 }
             }.getOrNull()
             if (bmp != null) {
@@ -420,7 +417,7 @@ object Thumbs {
                 mem.put(key, bmp)
             } else if (html) {
                 failed[key] = System.currentTimeMillis()
-            } else if (!indexed) {
+            } else if (!indexed && !cacheOnly(ctx) && eligible(ctx, file) && !recentlyFailed(ctx, key)) {
                 recordFailure(ctx, key)
             }
             main.post {
@@ -527,6 +524,9 @@ object Thumbs {
      * Persist even small images and memory-cache hits for subsequent sessions.
      * Returns false for unsupported files or unsuccessful writes.
      */
+    internal fun cacheOnly(ctx: Context): Boolean = ctx.getSharedPreferences("twig_plus_thumbnails", Context.MODE_PRIVATE).getBoolean("cache_only", false)
+    internal fun setCacheOnly(ctx: Context, enabled: Boolean) { ctx.getSharedPreferences("twig_plus_thumbnails", Context.MODE_PRIVATE).edit().putBoolean("cache_only", enabled).apply() }
+
     internal fun prewarm(context: Context, file: XFile): Boolean {
         val ctx = context.applicationContext
         if (!canThumb(file) || !eligible(ctx, file)) return false
@@ -534,7 +534,7 @@ object Thumbs {
         if (readDisk(ctx, key) != null) return true
         if (recentlyFailed(ctx, key)) return false
         trimIfNeeded(ctx)
-        val bitmap = runCatching { mem.get(key) ?: load(ctx, file, key) }.getOrNull()
+        val bitmap = runCatching { mem.get(key) ?: generateAndCache(ctx, file, key) }.getOrNull()
             ?: return false
         mem.put(key, bitmap)
         writeDisk(ctx, key, bitmap)
@@ -644,11 +644,13 @@ object Thumbs {
     private fun diskDir(ctx: Context): File = File(ctx.noBackupFilesDir, "thumbs_encrypted_v1").apply { mkdirs() }
 
     // Dedicated key; never exported or stored alongside thumbnails.
+    @Volatile private var cachedThumbnailKey: javax.crypto.SecretKey? = null
     @Synchronized
     private fun thumbnailKey(): javax.crypto.SecretKey {
+        cachedThumbnailKey?.let { return it }
         val alias = "twig_plus_thumbnail_cache_v1"
         val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(alias, null) as? javax.crypto.SecretKey)?.let { return it }
+        (store.getKey(alias, null) as? javax.crypto.SecretKey)?.let { cachedThumbnailKey = it; return it }
         return javax.crypto.KeyGenerator.getInstance("AES", "AndroidKeyStore").apply {
             init(android.security.keystore.KeyGenParameterSpec.Builder(
                 alias, android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or
@@ -657,7 +659,7 @@ object Thumbs {
                 .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
                 .build())
-        }.generateKey()
+        }.generateKey().also { cachedThumbnailKey = it }
     }
 
     private fun readDisk(ctx: Context, key: String): Bitmap? {
@@ -696,7 +698,7 @@ object Thumbs {
         // Image itself is already ≤320: no need to save a separate thumbnail file
         // (saves disk + avoids a second lossy JPEG pass), hand the decode result
         // straight to the memory cache.
-        if (OpenFiles.isImage(typed(file)) && maxOf(raw.width, raw.height) <= MAX_EDGE) return raw
+        if (OpenFiles.isImage(typed(file)) && maxOf(raw.width, raw.height) <= MAX_EDGE) return raw.also { writeDisk(ctx, key, it) }
         return scaleTo(raw).also { writeDisk(ctx, key, it) }
     }
 
