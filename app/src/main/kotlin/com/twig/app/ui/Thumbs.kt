@@ -165,7 +165,7 @@ object Thumbs {
         ctx.getSharedPreferences("twig_plus_thumbnails", Context.MODE_PRIVATE)
             .edit().putInt("cache_limit_mib", mib).apply()
         val app = ctx.applicationContext
-        Thread { runCatching { trim(diskDir(app), cacheLimitMiB(app) * 1024L * 1024) } }.start()
+        Thread { if (!permanentLibrary(app)) runCatching { trim(diskDir(app), cacheLimitMiB(app) * 1024L * 1024) } }.start()
     }
     private const val FAIL_COOLDOWN_MS = 60_000L // Failure cooldown: don't retry within, allow retry after.
 
@@ -524,7 +524,10 @@ object Thumbs {
      * Persist even small images and memory-cache hits for subsequent sessions.
      * Returns false for unsupported files or unsuccessful writes.
      */
-    internal fun cacheOnly(ctx: Context): Boolean = ctx.getSharedPreferences("twig_plus_thumbnails", Context.MODE_PRIVATE).getBoolean("cache_only", false)
+    internal fun permanentLibrary(ctx: Context): Boolean = ctx.getSharedPreferences("twig_plus_thumbnails", Context.MODE_PRIVATE).getBoolean("permanent_library", true)
+    internal fun setPermanentLibrary(ctx: Context, enabled: Boolean) { ctx.getSharedPreferences("twig_plus_thumbnails", Context.MODE_PRIVATE).edit().putBoolean("permanent_library", enabled).apply() }
+    internal fun hasStorageReserve(ctx: Context): Boolean = diskDir(ctx).usableSpace > 5L * 1024 * 1024 * 1024
+    internal fun cacheOnly(ctx: Context): Boolean = ctx.getSharedPreferences("twig_plus_thumbnails", Context.MODE_PRIVATE).getBoolean("cache_only", true)
     internal fun setCacheOnly(ctx: Context, enabled: Boolean) { ctx.getSharedPreferences("twig_plus_thumbnails", Context.MODE_PRIVATE).edit().putBoolean("cache_only", enabled).apply() }
 
     internal fun prewarm(context: Context, file: XFile): Boolean {
@@ -532,7 +535,7 @@ object Thumbs {
         if (!canThumb(file) || !eligible(ctx, file)) return false
         val key = keyOf(file)
         if (readDisk(ctx, key) != null) return true
-        if (recentlyFailed(ctx, key)) return false
+        if (recentlyFailed(ctx, key) || !hasStorageReserve(ctx)) return false
         trimIfNeeded(ctx)
         val bitmap = runCatching { mem.get(key) ?: generateAndCache(ctx, file, key) }.getOrNull()
             ?: return false
@@ -694,6 +697,7 @@ object Thumbs {
     }
 
     private fun generateAndCache(ctx: Context, file: XFile, key: String): Bitmap? {
+        if (!hasStorageReserve(ctx)) return null
         val raw = generate(ctx, file) ?: return null
         // Image itself is already ≤320: no need to save a separate thumbnail file
         // (saves disk + avoids a second lossy JPEG pass), hand the decode result
@@ -735,6 +739,7 @@ object Thumbs {
     }
 
     private fun writeDisk(ctx: Context, key: String, bitmap: Bitmap) {
+        if (!hasStorageReserve(ctx)) return
         runCatching {
             val dir = diskDir(ctx)
             val pending = File.createTempFile("thumb-", ".tmp", dir)
@@ -2203,6 +2208,7 @@ object Thumbs {
     }
 
     private fun trimIfNeeded(ctx: Context) {
+        if (permanentLibrary(ctx)) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastTrimAt > TRIM_INTERVAL_MS) {
             lastTrimAt = now
