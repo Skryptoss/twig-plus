@@ -397,7 +397,13 @@ class SettingsActivity : TwigActivity() {
             get = { Thumbs.cacheOnly(this) },
             set = { Thumbs.setCacheOnly(this, it) },
         )
-        thumbRows += actionRow("Capacité du cache des miniatures", Format.size(Thumbs.cacheLimitMiB(this) * 1024L * 1024)) { subtitle ->
+        thumbRows += switchRow(
+            "Bibliothèque permanente de miniatures",
+            "Aucune suppression automatique. Les nouveaux aperçus sont suspendus si moins de 5 Gio restent libres.",
+            get = { Thumbs.permanentLibrary(this) },
+            set = { Thumbs.setPermanentLibrary(this, it) },
+        )
+        thumbRows += actionRow("Capacité du cache (mode non permanent)", Format.size(Thumbs.cacheLimitMiB(this) * 1024L * 1024)) { subtitle ->
             val options = Thumbs.cacheOptionsMiB
             val labels = options.map { Format.size(it * 1024L * 1024) }.toTypedArray()
             androidx.appcompat.app.AlertDialog.Builder(this)
@@ -411,9 +417,20 @@ class SettingsActivity : TwigActivity() {
                 .show()
         }
         thumbRows += actionRow(getString(R.string.settings_clear_thumbs_cache), Format.size(Thumbs.cacheBytes(this))) { subtitle ->
-            Thumbs.clearCache(this)
-            subtitle.text = Format.size(0)
-            Toast.makeText(this, R.string.msg_cache_cleared, Toast.LENGTH_SHORT).show()
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Supprimer toutes les miniatures ?")
+                .setMessage("La bibliothèque chiffrée sera effacée. Les aperçus devront être téléchargés à nouveau.")
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton("Continuer") { _, _ ->
+                    androidx.appcompat.app.AlertDialog.Builder(this)
+                        .setTitle("Confirmer la suppression définitive")
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton("Tout supprimer") { _, _ ->
+                            Thumbs.clearCache(this)
+                            subtitle.text = Format.size(Thumbs.cacheBytes(this))
+                            Toast.makeText(this, R.string.msg_cache_cleared, Toast.LENGTH_SHORT).show()
+                        }.show()
+                }.show()
         }
 
         section(getString(R.string.settings_operation_notifications))
