@@ -30,26 +30,47 @@ class ThumbnailAutoJob : JobService() {
                         cm.getNetworkCapabilities(cm.activeNetwork)
                             ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
                 }
-                val queue = java.util.ArrayDeque<XFile>()
-                val visited = HashSet<String>()
-                for (root in roots) {
-                    if (!ready()) break
-                    val conn = com.twig.app.Connections.find(this, root.first) ?: continue
-                    if (conn.type != "webdav") continue
-                    val scheme = runCatching { com.twig.app.Connections.ensure(this, conn) }.getOrNull() ?: continue
-                    queue.add(XFile(scheme, root.second, true))
-                }
-                while (queue.isNotEmpty() && ready()) {
-                    val dir = queue.removeFirst()
-                    if (!visited.add(dir.toUri())) continue
-                    val files = runCatching { FsRegistry.of(dir).list(dir) }.getOrNull() ?: continue
-                    for (file in files) {
-                        if (!ready()) break
-                        if (file.isSymbolicLink) continue
-                        if (file.isDir) queue.add(file)
-                        else runCatching { Thumbs.prewarm(applicationContext, file) }
+                // Persist the directory frontier and the last processed child, not credentials.
+                val signature = roots.sortedWith(compareBy({ it.first }, { it.second }))
+                val saved = runCatching { readState(this, "thumbnail_auto_queue") }.getOrDefault(emptyList())
+                val queue = java.util.ArrayDeque<Triple<String, String, String>>()
+                if (saved.firstOrNull()?.first == signature.toString()) {
+                    saved.drop(1).forEach { (label, value) ->
+                        val parts = org.json.JSONArray(value)
+                        queue.add(Triple(label, parts.getString(0), parts.getString(1)))
                     }
                 }
+                if (queue.isEmpty()) roots.forEach { queue.add(Triple(it.first, it.second, "")) }
+                fun checkpoint() {
+                    val entries = listOf(signature.toString() to "") + queue.map {
+                        it.first to org.json.JSONArray().put(it.second).put(it.third).toString()
+                    }
+                    synchronized(Companion) {
+                        if (readRoots(this) == roots) saveState(this, "thumbnail_auto_queue", entries)
+                    }
+                }
+                while (queue.isNotEmpty() && ready()) {
+                    val task = queue.first
+                    val conn = com.twig.app.Connections.find(this, task.first) ?: break
+                    val scheme = runCatching { com.twig.app.Connections.ensure(this, conn) }.getOrNull() ?: break
+                    val dir = XFile(scheme, task.second, true)
+                    val files = runCatching { FsRegistry.of(dir).list(dir) }.getOrNull() ?: break
+                    for (file in files.sortedBy { it.path }) {
+                        if (!ready()) break
+                        if (file.path <= task.third) continue
+                        if (!file.isSymbolicLink) {
+                            if (file.isDir && file.path != dir.path) queue.add(Triple(task.first, file.path, ""))
+                            else if (!file.isDir) runCatching { Thumbs.prewarm(applicationContext, file) }
+                        }
+                        queue.removeFirst()
+                        queue.addFirst(Triple(task.first, task.second, file.path))
+                        checkpoint()
+                    }
+                    if (!ready()) break
+                    queue.removeFirst()
+                    checkpoint()
+                }
+                checkpoint()
             } catch (_: Exception) {
                 // The next periodic execution retries transient connection failures.
             } finally {
@@ -66,7 +87,7 @@ class ThumbnailAutoJob : JobService() {
 
     companion object {
         private const val ID = 4392
-        private fun file(ctx: Context) = android.util.AtomicFile(java.io.File(ctx.noBackupFilesDir, "thumbnail_auto_roots"))
+        private fun file(ctx: Context, name: String) = android.util.AtomicFile(java.io.File(ctx.noBackupFilesDir, name))
         @Synchronized private fun key(): javax.crypto.SecretKey {
             val alias = "twig_plus_auto_roots_v1"
             val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -77,8 +98,10 @@ class ThumbnailAutoJob : JobService() {
                         .setKeySize(256).setBlockModes("GCM").setEncryptionPaddings("NoPadding").build())
                 }.generateKey()
         }
-        @Synchronized private fun readRoots(ctx: Context): List<Pair<String, String>> {
-            val f = file(ctx)
+        private fun readRoots(ctx: Context) = readState(ctx, "thumbnail_auto_roots")
+        private fun saveRoots(ctx: Context, roots: List<Pair<String, String>>) = saveState(ctx, "thumbnail_auto_roots", roots)
+        @Synchronized private fun readState(ctx: Context, name: String): List<Pair<String, String>> {
+            val f = file(ctx, name)
             if (!f.baseFile.exists()) return emptyList()
             val b = f.readFully()
             val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
@@ -86,14 +109,14 @@ class ThumbnailAutoJob : JobService() {
             val a = org.json.JSONArray(String(c.doFinal(b.copyOfRange(12, b.size)), Charsets.UTF_8))
             return (0 until a.length()).map { a.getJSONArray(it).let { p -> p.getString(0) to p.getString(1) } }
         }
-        @Synchronized private fun saveRoots(ctx: Context, roots: List<Pair<String, String>>) {
+        @Synchronized private fun saveState(ctx: Context, name: String, roots: List<Pair<String, String>>) {
             val a = org.json.JSONArray()
             roots.forEach { a.put(org.json.JSONArray().put(it.first).put(it.second)) }
             val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
             c.init(javax.crypto.Cipher.ENCRYPT_MODE, key())
             require(c.iv.size == 12)
             val bytes = c.iv + c.doFinal(a.toString().toByteArray(Charsets.UTF_8))
-            val f = file(ctx)
+            val f = file(ctx, name)
             val out = f.startWrite()
             try { out.write(bytes); f.finishWrite(out) } catch (e: Exception) { f.failWrite(out); throw e }
         }
