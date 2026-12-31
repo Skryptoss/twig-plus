@@ -296,6 +296,7 @@ dependencies {
 
     // Media playback: ExoPlayer (own demuxer, full MKV/MP4) + ffmpeg audio software decode (AC3/EAC3/DTS/TrueHD, etc.)
     implementation(libs.androidx.media3.exoplayer)
+    implementation("androidx.media3:media3-effect:1.9.0")
     implementation(libs.jellyfin.media3.ffmpeg)
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
 
