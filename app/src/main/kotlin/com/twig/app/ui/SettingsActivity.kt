@@ -403,6 +403,12 @@ class SettingsActivity : TwigActivity() {
             get = { Thumbs.permanentLibrary(this) },
             set = { Thumbs.setPermanentLibrary(this, it) },
         )
+        thumbRows += switchRow(
+            "Notifications de progression des miniatures",
+            "Affiche les miniatures disponibles, le total inventorié et les nouveaux téléchargements en arrière-plan.",
+            get = { ThumbnailProgress.enabled(this) },
+            set = { ThumbnailProgress.setEnabled(this, it) },
+        )
         thumbRows += actionRow("Capacité du cache (mode non permanent)", Format.size(Thumbs.cacheLimitMiB(this) * 1024L * 1024)) { subtitle ->
             val options = Thumbs.cacheOptionsMiB
             val labels = options.map { Format.size(it * 1024L * 1024) }.toTypedArray()
