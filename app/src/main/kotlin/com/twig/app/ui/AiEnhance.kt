@@ -8,7 +8,7 @@ import java.net.URL
 
 internal class AiEnhance(private val context: Context) {
     private val prefs = context.getSharedPreferences("twig_ai", Context.MODE_PRIVATE)
-    fun configured() = prefs.contains("key")
+    fun configured() = Secrets.dec(context, prefs.getString("key", "") ?: "").matches(Regex("[a-f0-9]{64}"))
     fun configure(key: String) {
         require(key.matches(Regex("[a-f0-9]{64}")))
         val encrypted = Secrets.enc(context, key)
@@ -42,6 +42,11 @@ internal class AiEnhance(private val context: Context) {
     fun start(path: String, mode: String) = request("/api/jobs", JSONObject().put("path", path).put("mode", mode))
     fun status(id: String) = request("/api/jobs/" + id)
     fun cancel(id: String) = request("/api/jobs/" + id + "/cancel", JSONObject())
+    fun discard(id: String) {
+        require(id.matches(Regex("[a-f0-9]{32}")))
+        request("/api/jobs/" + id + "/discard", JSONObject())
+        java.io.File(context.cacheDir, "ai_video/" + id + ".mp4").delete()
+    }
     fun download(id: String): java.io.File {
         require(id.matches(Regex("[a-f0-9]{32}")))
         val dir = java.io.File(context.cacheDir, "ai_video").apply { mkdirs() }
