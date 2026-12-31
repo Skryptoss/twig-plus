@@ -970,12 +970,11 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
         val client = AiEnhance(this)
         if (!client.configured()) { configureAi(); return }
         val target = file
-        val pathInput = android.widget.EditText(this).apply { setText(target.path.trimStart('/')) }
-        AlertDialog.Builder(this).setTitle("Chemin relatif Nextcloud")
-            .setMessage("Vérifiez le chemin depuis la racine du compte serveur. La vidéo originale ne sera pas modifiée.")
-            .setView(pathInput).setNegativeButton(android.R.string.cancel, null)
+        AlertDialog.Builder(this).setTitle("Amélioration IA")
+            .setMessage("Lancer le traitement de cette vidéo ?")
+            .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton("Lancer") { _, _ ->
-                val path = pathInput.text.toString()
+                val path = target.path.trimStart('/')
                 aiBusy = true
                 lifecycleScope.launch {
                     try {
@@ -1000,6 +999,23 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
                                         showAiMessage("Vidéo IA prête")
                                     }
                                 } else showAiMessage("Vidéo IA téléchargée")
+                                AlertDialog.Builder(this@MediaPlayerActivity)
+                                    .setTitle("Vidéo IA prête")
+                                    .setMessage("Conserver la vidéo améliorée ou la supprimer pour libérer de la place ?")
+                                    .setPositiveButton("Conserver") { _, _ -> showAiMessage("Vidéo conservée") }
+                                    .setNegativeButton("Supprimer") { _, _ ->
+                                        if (aiResult == result) {
+                                            aiResult = null
+                                            aiResultSource = null
+                                            player?.let { p -> loadSource(p, b.surface.holder, audioDisabled, p.currentPosition) }
+                                        }
+                                        lifecycleScope.launch {
+                                            try {
+                                                withContext(Dispatchers.IO) { client.discard(id) }
+                                                showAiMessage("Vidéo IA supprimée")
+                                            } catch (e: Exception) { showAiMessage("Suppression impossible : " + e.message) }
+                                        }
+                                    }.setCancelable(false).show()
                                 break
                             }
                             if (phase == "failed" || phase == "cancelled") {
