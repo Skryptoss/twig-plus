@@ -49,6 +49,39 @@ class ThumbnailAutoJob : JobService() {
                         if (readRoots(this) == roots) saveState(this, "thumbnail_auto_queue", entries)
                     }
                 }
+                var total = 0
+                var available = 0
+                var added = 0
+                var counted = false
+                val seen = HashSet<String>()
+                if (ThumbnailProgress.enabled(this)) {
+                    val inventory = java.util.ArrayDeque<XFile>()
+                    for (root in roots) {
+                        val conn = com.twig.app.Connections.find(this, root.first) ?: continue
+                        val scheme = runCatching { com.twig.app.Connections.ensure(this, conn) }.getOrNull() ?: continue
+                        inventory.add(XFile(scheme, root.second, true))
+                    }
+                    var complete = inventory.size == roots.size
+                    while (inventory.isNotEmpty() && ready()) {
+                        val dir = inventory.removeFirst()
+                        if (!seen.add(dir.toUri())) continue
+                        val files = runCatching { FsRegistry.of(dir).list(dir) }.getOrNull()
+                        if (files == null) { complete = false; continue }
+                        for (file in files) {
+                            if (!ready()) { complete = false; break }
+                            if (file.isSymbolicLink) continue
+                            if (file.isDir) inventory.add(file)
+                            else if (Thumbs.canThumb(file) && seen.add(file.toUri())) {
+                                total++
+                                if (Thumbs.hasCachedThumbnail(this, file)) available++
+                                if (total % 100 == 0) ThumbnailProgress.show(this, available, total, added, "Inventaire partiel", true)
+                            }
+                        }
+                    }
+                    counted = complete && inventory.isEmpty() && ready()
+                    ThumbnailProgress.show(this, available, total, added, if (counted) "Synchronisation" else "Inventaire partiel", !counted)
+                }
+                var lastNotice = 0L
                 while (queue.isNotEmpty() && ready()) {
                     val task = queue.first
                     val conn = com.twig.app.Connections.find(this, task.first) ?: break
@@ -60,7 +93,19 @@ class ThumbnailAutoJob : JobService() {
                         if (file.path <= task.third) continue
                         if (!file.isSymbolicLink) {
                             if (file.isDir && file.path != dir.path) queue.add(Triple(task.first, file.path, ""))
-                            else if (!file.isDir) runCatching { Thumbs.prewarm(applicationContext, file) }
+                            else if (!file.isDir && Thumbs.canThumb(file)) {
+                                val before = ThumbnailProgress.enabled(this) && Thumbs.hasCachedThumbnail(this, file)
+                                val ok = runCatching { Thumbs.prewarm(applicationContext, file) }.getOrDefault(false)
+                                if (ok && !before && ThumbnailProgress.enabled(this)) {
+                                    added++
+                                    if (counted && seen.contains(file.toUri())) available = (available + 1).coerceAtMost(total)
+                                }
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - lastNotice >= 1000) {
+                                    ThumbnailProgress.show(this, available, total, added, if (counted) "Synchronisation" else "Total non vérifié", !counted)
+                                    lastNotice = now
+                                }
+                            }
                         }
                         queue.removeFirst()
                         queue.addFirst(Triple(task.first, task.second, file.path))
@@ -71,6 +116,7 @@ class ThumbnailAutoJob : JobService() {
                     checkpoint()
                 }
                 checkpoint()
+                ThumbnailProgress.show(this, available, total, added, if (!counted) "Inventaire incomplet" else if (queue.isEmpty()) "Cycle terminé" else "Reprise planifiée", !counted)
             } catch (_: Exception) {
                 // The next periodic execution retries transient connection failures.
             } finally {
