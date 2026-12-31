@@ -904,19 +904,104 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
 
     private var enhancementMode = 0
 
+    private var aiJobId: String? = null
+    private var aiBusy = false
+
     private fun showEnhancementDialog() {
-        val choices = arrayOf("Original", "Léger – lissage", "Équilibré – lissage et contraste", "Intensif – lissage renforcé", "IA – expérimental (non disponible)")
-        androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("HD+ – Amélioration locale")
-            .setSingleChoiceItems(choices, enhancementMode) { dialog, which ->
-                if (which == 4) {
-                    android.widget.Toast.makeText(this, "Modèle IA local non intégré", android.widget.Toast.LENGTH_LONG).show()
-                } else {
-                    enhancementMode = which
-                    applyEnhancement()
+        val choices = arrayOf("Original", "Lissage léger", "Contraste", "Lissage renforcé", "IA ×2", "IA ×4", "IA Animation", "Configurer la clé IA", "Annuler le traitement IA")
+        AlertDialog.Builder(this).setTitle("HD+ – Amélioration vidéo")
+            .setItems(choices) { _, which ->
+                when (which) {
+                    0, 1, 2, 3 -> { enhancementMode = which; applyEnhancement() }
+                    4, 5, 6 -> startAiEnhancement(arrayOf("x2", "x4", "anime")[which - 4])
+                    7 -> configureAi()
+                    8 -> {
+                        val id = aiJobId
+                        if (id != null) lifecycleScope.launch {
+                            try { withContext(Dispatchers.IO) { AiEnhance(this@MediaPlayerActivity).cancel(id) } }
+                            catch (e: Exception) { showAiMessage("Annulation impossible") }
+                        }
+                    }
                 }
-                dialog.dismiss()
             }.setNegativeButton(android.R.string.cancel, null).show()
+    }
+
+    private fun showAiMessage(message: String) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    private fun configureAi() {
+        val input = android.widget.EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            hint = "Clé API (64 caractères)"
+        }
+        AlertDialog.Builder(this).setTitle("Serveur IA – Tailscale").setView(input)
+            .setPositiveButton("Enregistrer") { _, _ ->
+                try {
+                    AiEnhance(this).configure(input.text.toString().trim())
+                    lifecycleScope.launch {
+                        try {
+                            val models = withContext(Dispatchers.IO) { AiEnhance(this@MediaPlayerActivity).request("/api/models") }
+                            showAiMessage("Connexion IA OK : " + models.getJSONArray("models").length() + " modèles")
+                        } catch (e: Exception) { showAiMessage("Connexion IA impossible") }
+                    }
+                } catch (e: Exception) { showAiMessage("Clé invalide ou stockage sécurisé indisponible") }
+            }.setNegativeButton(android.R.string.cancel, null).show()
+    }
+
+    private fun startAiEnhancement(mode: String) {
+        if (aiBusy) { showAiMessage("Traitement déjà en cours"); return }
+        if (Connections.ofScheme(file.scheme)?.type != "webdav") {
+            showAiMessage("IA disponible pour les vidéos Nextcloud WebDAV"); return
+        }
+        val client = AiEnhance(this)
+        if (!client.configured()) { configureAi(); return }
+        val target = file
+        val pathInput = android.widget.EditText(this).apply { setText(target.path.trimStart('/')) }
+        AlertDialog.Builder(this).setTitle("Chemin relatif Nextcloud")
+            .setMessage("Vérifiez le chemin depuis la racine du compte serveur. La vidéo originale ne sera pas modifiée.")
+            .setView(pathInput).setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton("Lancer") { _, _ ->
+                val path = pathInput.text.toString()
+                aiBusy = true
+                lifecycleScope.launch {
+                    try {
+                        val id = withContext(Dispatchers.IO) { client.start(path, mode).getString("id") }
+                        aiJobId = id
+                        while (true) {
+                            val state = withContext(Dispatchers.IO) { client.status(id) }
+                            val phase = state.getString("state")
+                            b.btnEnhancement.text = "IA " + state.getInt("progress") + "%"
+                            if (phase == "done") {
+                                val result = withContext(Dispatchers.IO) { client.download(id) }
+                                if (file.scheme == target.scheme && file.path == target.path) {
+                                    val p = player
+                                    if (p != null) {
+                                        cancelSourceLoad()
+                                        val position = p.currentPosition
+                                        p.setMediaItem(MediaItem.fromUri(Uri.fromFile(result)))
+                                        p.seekTo(position)
+                                        p.prepare()
+                                        showAiMessage("Vidéo IA prête")
+                                    }
+                                } else showAiMessage("Vidéo IA téléchargée")
+                                break
+                            }
+                            if (phase == "failed" || phase == "cancelled") {
+                                showAiMessage("Traitement IA : " + phase)
+                                break
+                            }
+                            kotlinx.coroutines.delay(2000)
+                        }
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { showAiMessage("Erreur IA : " + (e.message ?: "connexion")) }
+                    finally {
+                        aiBusy = false
+                        aiJobId = null
+                        b.btnEnhancement.text = "HD+"
+                    }
+                }
+            }.show()
     }
 
     private fun applyEnhancement() {
