@@ -915,7 +915,7 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
     private var aiRequestGeneration = 0
 
     private fun showEnhancementDialog() {
-        val choices = arrayOf("Original", "Haute qualité", "IA ×2", "IA ×4")
+        val choices = arrayOf("Original", "Haute qualité", "IA ×2 rapide", "IA ×4 qualité")
         AlertDialog.Builder(this).setTitle("HD+ – Amélioration vidéo")
             .setItems(choices) { _, which ->
                 when (which) {
