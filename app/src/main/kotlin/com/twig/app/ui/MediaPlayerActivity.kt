@@ -300,10 +300,26 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
         b.btnAudioTrack.setOnLongClickListener { toggleMute(); true }
         b.btnSubtitle.setOnLongClickListener { toggleSubtitles(); true }
         if (isVideo) {
-            b.toolbar.menu.add("HD+").apply {
-                setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
-                setOnMenuItemClickListener { showEnhancementDialog(); true }
+            val button = android.widget.TextView(this).apply {
+                text = "HD+"
+                textSize = 15f
+                setTextColor(android.graphics.Color.WHITE)
+                setBackgroundColor(0xAA202020.toInt())
+                gravity = android.view.Gravity.CENTER
+                contentDescription = "Amélioration vidéo HD+"
+                setOnClickListener { showEnhancementDialog() }
             }
+            enhancementButton = button
+            val dp = resources.displayMetrics.density
+            val lp = android.widget.FrameLayout.LayoutParams((64 * dp).toInt(), (44 * dp).toInt(), android.view.Gravity.TOP or android.view.Gravity.END)
+            lp.marginEnd = (12 * dp).toInt()
+            b.root.addView(button, lp)
+            fun positionButton() {
+                lp.topMargin = b.toolbar.bottom + (60 * dp).toInt()
+                button.layoutParams = lp
+            }
+            b.toolbar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> positionButton() }
+            positionButton()
         }
         b.btnScale.setOnClickListener { cycleScaleMode() }
         b.btnOrientation.setOnClickListener { toggleOrientationLock() }
@@ -906,6 +922,7 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
      *  edges are let through. */
     private val edgeGuardPx by lazy { 24f * resources.displayMetrics.density }
 
+    private var enhancementButton: android.widget.TextView? = null
     private var enhancementMode = 0
 
     private fun showEnhancementDialog() {
@@ -1825,6 +1842,7 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
     private fun setControlsVisible(show: Boolean) {
         val v = if (show) View.VISIBLE else View.GONE
         b.toolbar.visibility = v
+        enhancementButton?.visibility = if (show && isVideo) View.VISIBLE else View.GONE
         b.btnLoop.visibility = if (show && isVideo) View.VISIBLE else View.GONE
         b.controls.visibility = v
         syncSubtitleInset() // a hidden bar gets no layout pass, so the restore has to happen here
