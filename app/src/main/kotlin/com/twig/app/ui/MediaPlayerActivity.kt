@@ -1039,19 +1039,6 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
             }
         })
         b.root.setOnTouchListener { _, ev ->
-            if (isVideo) {
-                if (ev.actionMasked == MotionEvent.ACTION_DOWN) pinchingVideo = false
-                if (ev.pointerCount > 1 && !pinchingVideo) {
-                    pinchingVideo = true
-                    val cancel = MotionEvent.obtain(ev)
-                    cancel.action = MotionEvent.ACTION_CANCEL
-                    detector.onTouchEvent(cancel)
-                    cancel.recycle()
-                    endGesture()
-                }
-                videoPinch.onTouchEvent(ev)
-                if (pinchingVideo) return@setOnTouchListener true
-            }
             if (ev.actionMasked == MotionEvent.ACTION_DOWN &&
                 (ev.x < edgeGuardPx || ev.x > b.root.width - edgeGuardPx)
             ) {
@@ -1823,6 +1810,20 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
                 swallowTouch = false
             }
             return true
+        }
+        if (isVideo) {
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) pinchingVideo = false
+            if (ev.pointerCount > 1 && !pinchingVideo) {
+                pinchingVideo = true
+                gestureSeekTo = -1
+                val cancel = MotionEvent.obtain(ev)
+                cancel.action = MotionEvent.ACTION_CANCEL
+                super.dispatchTouchEvent(cancel)
+                cancel.recycle()
+                endGesture()
+            }
+            videoPinch.onTouchEvent(ev)
+            if (pinchingVideo) return true
         }
         return super.dispatchTouchEvent(ev)
     }
