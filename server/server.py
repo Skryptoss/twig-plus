@@ -21,8 +21,12 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 lock = threading.Lock()
 jobs = {}
 worker_lock = threading.Lock()
-MODES = {"x2": ("realesrgan-x4plus",4,2), "x4": ("realesrgan-x4plus",4,4),
-         "anime": ("realesr-animevideov3",2,2)}
+MODES = {"x2": ("realesrgan-x2plus",2,2,"realesrgan-x2-native.exe"),
+         "x4": ("realesrgan-x4plus",4,4,"realesrgan-ncnn-vulkan.exe")}
+
+def available(mode):
+    model, _, _, exe = MODES[mode]
+    return (AI/exe).is_file() and all((AI/"models"/(model+"."+e)).is_file() for e in ("bin","param"))
 
 def auth(authorization: str = Header(default="")):
     if not secrets.compare_digest(authorization, "Bearer " + KEY):
@@ -38,10 +42,7 @@ def health(): return {"status":"online"}
 
 @app.get("/api/models", dependencies=[Depends(auth)])
 def models():
-    return {"models":[{"id":k,"name":k,"scale":v[2]} for k,v in MODES.items()
-        if (AI/"realesrgan-ncnn-vulkan.exe").is_file() and all(
-        (AI/"models"/(v[0]+("-x2" if k=="anime" else "")+"."+e)).is_file()
-        for e in ("bin","param"))]}
+    return {"models":[{"id":k,"name":k,"scale":v[2]} for k,v in MODES.items() if available(k)]}
 
 class Request(BaseModel):
     path: str
@@ -92,20 +93,20 @@ def work(job, path, mode):
         w,h=info["width"],info["height"]
         if w*h>1920*1080: raise RuntimeError("Source exceeds prototype resolution limit")
         job.update(state="extract",progress=5)
-        run(job,["/usr/bin/ffmpeg","-nostdin","-v","error","-i",str(src),"-vf","fps="+fps,str(inp/"%06d.png")],folder)
+        run(job,["/usr/bin/ffmpeg","-nostdin","-v","error","-i",str(src),"-vf","fps="+fps+(",pad=ceil(iw/2)*2:ceil(ih/2)*2" if mode=="x2" else ""),str(inp/"%06d.png")],folder)
         count=len(list(inp.glob("*.png")))
         if not count: raise RuntimeError("No frames")
-        model,scale,target=MODES[mode]
+        model,scale,target,exe=MODES[mode]
         job.update(state="enhance",progress=10)
         started=time.monotonic()
         def progress():
             completed=len(list(out.glob("*.png")))
             job["progress"]=min(89,10+int(80*completed/count))
             job["eta_seconds"]=int((time.monotonic()-started)*(count-completed)/completed) if completed else None
-        run(job,[str(AI/"realesrgan-ncnn-vulkan.exe"),"-i",subprocess.check_output(["wslpath","-w",str(inp)],text=True).strip(),"-o",subprocess.check_output(["wslpath","-w",str(out)],text=True).strip(),"-n",model,"-s",str(scale),"-g","0","-t","512","-j","2:2:2","-f","png"],folder,progress)
+        run(job,[str(AI/exe),"-i",subprocess.check_output(["wslpath","-w",str(inp)],text=True).strip(),"-o",subprocess.check_output(["wslpath","-w",str(out)],text=True).strip(),"-n",model,"-s",str(scale),"-g","0","-t","512","-j","2:2:2","-f","png"],folder,progress)
         if len(list(out.glob("*.png")))!=count: raise RuntimeError("Missing frames")
         job.update(state="encode",progress=90,eta_seconds=None)
-        run(job,["/usr/bin/ffmpeg","-nostdin","-v","error","-framerate",fps,"-i",str(out/"%06d.png"),"-i",str(src),"-map","0:v:0","-map","1:a:0?","-vf",f"scale={w*target}:{h*target}","-c:v","libx264","-preset","fast","-crf","18","-pix_fmt","yuv420p","-c:a","aac","-shortest","-movflags","+faststart",str(folder/"enhanced.mp4")],folder)
+        run(job,["/usr/bin/ffmpeg","-nostdin","-v","error","-framerate",fps,"-i",str(out/"%06d.png"),"-i",str(src),"-map","0:v:0","-map","1:a:0?","-vf",f"crop={w*target}:{h*target}:0:0","-c:v","libx264","-preset","fast","-crf","18","-pix_fmt","yuv420p","-c:a","aac","-shortest","-movflags","+faststart",str(folder/"enhanced.mp4")],folder)
         if job["cancel"]: raise RuntimeError("Cancelled")
         job.update(state="done",progress=100)
     except Exception:
@@ -120,6 +121,7 @@ def start(req: Request):
     path=req.path.strip("/")
     if not path or any(x in ("",".","..") for x in path.split("/")) or "\\" in path or req.mode not in MODES:
         raise HTTPException(400)
+    if not available(req.mode): raise HTTPException(503, "Model unavailable")
     with lock:
         for j in jobs.values():
             if j["state"] not in ("done","failed","cancelled"):
