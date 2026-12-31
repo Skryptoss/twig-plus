@@ -47,11 +47,17 @@ internal class AiEnhance(private val context: Context) {
         request("/api/jobs/" + id + "/discard", JSONObject())
         java.io.File(context.cacheDir, "ai_video/" + id + ".mp4").delete()
     }
-    fun download(id: String): java.io.File {
+    fun cached(source: String, mode: String): java.io.File? = destination(source, mode).takeIf { it.isFile && it.length() > 0 }
+    private fun destination(source: String, mode: String): java.io.File {
+        require(mode == "x2" || mode == "x4")
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(source.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
+        return java.io.File(context.noBackupFilesDir, "ai_video/$hash-$mode.mp4")
+    }
+    fun download(id: String, source: String, mode: String): java.io.File {
         require(id.matches(Regex("[a-f0-9]{32}")))
-        val dir = java.io.File(context.cacheDir, "ai_video").apply { mkdirs() }
+        val dst = destination(source, mode)
+        val dir = dst.parentFile!!.apply { mkdirs() }
         val tmp = java.io.File(dir, id + ".tmp")
-        val dst = java.io.File(dir, id + ".mp4")
         val c = connection("/api/jobs/" + id + "/video")
         try {
             check(c.responseCode == 200)
