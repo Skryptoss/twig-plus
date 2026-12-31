@@ -731,7 +731,10 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
         if (isNetworkFile()) handler.postDelayed(connectTimeout, PlaybackRetryPolicy.CONNECT_TIMEOUT_MS)
         sourceJob = lifecycleScope.launch {
             try {
-                if (OpenFiles.directlyReadable(target) && OpenFiles.typeExt(target) != "m2ts") {
+                val enhanced = aiResult?.takeIf { it.isFile && aiResultSource == target.scheme + ":" + target.path }
+                if (enhanced != null) {
+                    p.setMediaItem(MediaItem.fromUri(Uri.fromFile(enhanced)))
+                } else if (OpenFiles.directlyReadable(target) && OpenFiles.typeExt(target) != "m2ts") {
                     p.setMediaItem(MediaItem.fromUri(Uri.fromFile(java.io.File(target.path))))
                 } else {
                     val opened = PlaybackConnection.open {
@@ -906,13 +909,23 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
 
     private var aiJobId: String? = null
     private var aiBusy = false
+    private var aiResult: java.io.File? = null
+    private var aiResultSource: String? = null
 
     private fun showEnhancementDialog() {
         val choices = arrayOf("Original", "Lissage léger", "Contraste", "Lissage renforcé", "IA ×2", "IA ×4", "IA Animation", "Configurer la clé IA", "Annuler le traitement IA")
         AlertDialog.Builder(this).setTitle("HD+ – Amélioration vidéo")
             .setItems(choices) { _, which ->
                 when (which) {
-                    0, 1, 2, 3 -> { enhancementMode = which; applyEnhancement() }
+                    0, 1, 2, 3 -> {
+                        enhancementMode = which
+                        if (which == 0 && aiResult != null) {
+                            aiResult = null
+                            aiResultSource = null
+                            player?.let { p -> loadSource(p, b.surface.holder, audioDisabled, p.currentPosition) }
+                        }
+                        applyEnhancement()
+                    }
                     4, 5, 6 -> startAiEnhancement(arrayOf("x2", "x4", "anime")[which - 4])
                     7 -> configureAi()
                     8 -> {
@@ -977,6 +990,8 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
                                 if (file.scheme == target.scheme && file.path == target.path) {
                                     val p = player
                                     if (p != null) {
+                                        aiResult = result
+                                        aiResultSource = target.scheme + ":" + target.path
                                         cancelSourceLoad()
                                         val position = p.currentPosition
                                         p.setMediaItem(MediaItem.fromUri(Uri.fromFile(result)))
