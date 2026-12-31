@@ -24,8 +24,33 @@ jobs:
       - name: Install Android SDK components
         run: |
           sdkmanager "platforms;android-36" "build-tools;36.1.0" "ndk;26.1.10909125" "cmake;3.22.1"
+      - name: Restore permanent signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.TWIG_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.TWIG_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.TWIG_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.TWIG_KEY_PASSWORD }}
+        run: |
+          set -eu
+          test -n "$KEYSTORE_B64" && test -n "$KEYSTORE_PASSWORD" && test -n "$KEY_ALIAS" && test -n "$KEY_PASSWORD" || { echo "::error::Permanent signing secrets are missing"; exit 1; }
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/twig-signing.p12"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$RUNNER_TEMP/twig-signing.p12" "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > keystore.properties
       - name: Compile test APK
-        run: bash gradlew --no-daemon :app:assembleLibreDebug -Pabis=arm64-v8a -PwithNfs=false
+        run: bash gradlew --no-daemon :app:assembleLibreDebug -Pabis=arm64-v8a -PwithNfs=false -PtwigVersionCode=$((337 + GITHUB_RUN_NUMBER))
+      - name: Verify permanent signature
+        env:
+          EXPECTED_SHA256: ${{ vars.TWIG_CERT_SHA256 }}
+        run: |
+          set -eu
+          test -n "$EXPECTED_SHA256"
+          for apk in app/build/outputs/apk/libre/debug/*.apk; do
+            actual=$("$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+            test "$actual" = "$EXPECTED_SHA256"
+          done
+      - name: Remove signing files
+        if: always()
+        run: rm -f keystore.properties "$RUNNER_TEMP/twig-signing.p12"
       - uses: actions/upload-artifact@v4
         with:
           name: twig-plus-test-arm64
