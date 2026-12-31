@@ -299,6 +299,12 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
         b.btnAudioTrack.setOnClickListener { showAudioTrackDialog() }
         b.btnAudioTrack.setOnLongClickListener { toggleMute(); true }
         b.btnSubtitle.setOnLongClickListener { toggleSubtitles(); true }
+        if (isVideo) {
+            b.toolbar.menu.add("HD+").apply {
+                setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
+                setOnMenuItemClickListener { showEnhancementDialog(); true }
+            }
+        }
         b.btnScale.setOnClickListener { cycleScaleMode() }
         b.btnOrientation.setOnClickListener { toggleOrientationLock() }
         if (!isVideo) {
@@ -494,6 +500,7 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
             .setHandleAudioBecomingNoisy(true)
             .build()
         player = p
+        if (isVideo) applyEnhancement()
         syncVideoRepeat()
         // Metadata tracks (SCTE-35 ad insertion signaling, etc.) are never consumed by this player,
         // yet have crashed in practice: SCTE-35 data in some m2ts remuxes is non-conforming, and
@@ -898,6 +905,38 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
      *  the system gesture — not just fast-forward/rewind, but also single/double taps on these
      *  edges are let through. */
     private val edgeGuardPx by lazy { 24f * resources.displayMetrics.density }
+
+    private var enhancementMode = 0
+
+    private fun showEnhancementDialog() {
+        val choices = arrayOf("Original", "Léger – lissage", "Équilibré – lissage et contraste", "Intensif – lissage renforcé", "IA – expérimental (non disponible)")
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("HD+ – Amélioration locale")
+            .setSingleChoiceItems(choices, enhancementMode) { dialog, which ->
+                if (which == 4) {
+                    android.widget.Toast.makeText(this, "Modèle IA local non intégré", android.widget.Toast.LENGTH_LONG).show()
+                } else {
+                    enhancementMode = which
+                    applyEnhancement()
+                }
+                dialog.dismiss()
+            }.setNegativeButton(android.R.string.cancel, null).show()
+    }
+
+    private fun applyEnhancement() {
+        val p = player ?: return
+        val effects: List<androidx.media3.common.Effect> = when (enhancementMode) {
+            1 -> listOf(androidx.media3.effect.GaussianBlur(0.55f))
+            2 -> listOf(androidx.media3.effect.GaussianBlur(0.75f), androidx.media3.effect.Contrast(0.08f))
+            3 -> listOf(androidx.media3.effect.GaussianBlur(1.1f), androidx.media3.effect.Contrast(0.12f))
+            else -> emptyList()
+        }
+        runCatching { p.setVideoEffects(effects) }.onFailure {
+            enhancementMode = 0
+            runCatching { p.setVideoEffects(emptyList()) }
+            android.widget.Toast.makeText(this, "HD+ indisponible sur ce lecteur", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
 
     private var videoZoom = 1f
     private var pinchingVideo = false
