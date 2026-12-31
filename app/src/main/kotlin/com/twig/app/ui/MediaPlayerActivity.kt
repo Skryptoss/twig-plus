@@ -912,31 +912,26 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
     private var aiResult: java.io.File? = null
     private var aiResultSource: String? = null
 
+    private var aiRequestGeneration = 0
+
     private fun showEnhancementDialog() {
-        val choices = arrayOf("Original", "Lissage léger", "Contraste", "Lissage renforcé", "IA ×2", "IA ×4", "IA Animation", "Configurer la clé IA", "Annuler le traitement IA")
+        val choices = arrayOf("Original", "Haute qualité", "IA ×2", "IA ×4")
         AlertDialog.Builder(this).setTitle("HD+ – Amélioration vidéo")
             .setItems(choices) { _, which ->
                 when (which) {
-                    0, 1, 2, 3 -> {
-                        enhancementMode = which
-                        if (which == 0 && aiResult != null) {
+                    0, 1 -> {
+                        enhancementMode = if (which == 0) 0 else 2
+                        if (aiResult != null) {
                             aiResult = null
                             aiResultSource = null
                             player?.let { p -> loadSource(p, b.surface.holder, audioDisabled, p.currentPosition) }
                         }
                         applyEnhancement()
                     }
-                    4, 5, 6 -> startAiEnhancement(arrayOf("x2", "x4", "anime")[which - 4])
-                    7 -> configureAi()
-                    8 -> {
-                        val id = aiJobId
-                        if (id != null) lifecycleScope.launch {
-                            try { withContext(Dispatchers.IO) { AiEnhance(this@MediaPlayerActivity).cancel(id) } }
-                            catch (e: Exception) { showAiMessage("Annulation impossible") }
-                        }
-                    }
+                    2, 3 -> startAiEnhancement(if (which == 2) "x2" else "x4")
                 }
-            }.setNegativeButton(android.R.string.cancel, null).show()
+            }.setNeutralButton("Configuration IA") { _, _ -> configureAi() }
+            .setNegativeButton(android.R.string.cancel, null).show()
     }
 
     private fun showAiMessage(message: String) {
@@ -963,7 +958,6 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
     }
 
     private fun startAiEnhancement(mode: String) {
-        if (aiBusy) { showAiMessage("Traitement déjà en cours"); return }
         if (Connections.ofScheme(file.scheme)?.type != "webdav") {
             showAiMessage("IA disponible pour les vidéos Nextcloud WebDAV"); return
         }
@@ -975,17 +969,22 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton("Lancer") { _, _ ->
                 val path = target.path.trimStart('/')
+                val generation = ++aiRequestGeneration
                 aiBusy = true
                 lifecycleScope.launch {
                     try {
                         val id = withContext(Dispatchers.IO) { client.start(path, mode).getString("id") }
+                        if (generation != aiRequestGeneration) return@launch
                         aiJobId = id
-                        while (true) {
+                        while (generation == aiRequestGeneration) {
                             val state = withContext(Dispatchers.IO) { client.status(id) }
                             val phase = state.getString("state")
-                            b.btnEnhancement.text = "IA " + state.getInt("progress") + "%"
+                            if (generation != aiRequestGeneration) return@launch
+                            val eta = state.optLong("eta_seconds", -1)
+                            b.btnEnhancement.text = "IA " + state.getInt("progress") + "%" + if (eta >= 0) " · " + ((eta + 59) / 60) + " min" else ""
                             if (phase == "done") {
                                 val result = withContext(Dispatchers.IO) { client.download(id) }
+                                if (generation != aiRequestGeneration) return@launch
                                 if (file.scheme == target.scheme && file.path == target.path) {
                                     val p = player
                                     if (p != null) {
@@ -1027,9 +1026,11 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { showAiMessage("Erreur IA : " + (e.message ?: "connexion")) }
                     finally {
-                        aiBusy = false
-                        aiJobId = null
-                        b.btnEnhancement.text = "HD+"
+                        if (generation == aiRequestGeneration) {
+                            aiBusy = false
+                            aiJobId = null
+                            b.btnEnhancement.text = "HD+"
+                        }
                     }
                 }
             }.show()
