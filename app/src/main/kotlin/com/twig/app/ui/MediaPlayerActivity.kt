@@ -899,6 +899,20 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
      *  edges are let through. */
     private val edgeGuardPx by lazy { 24f * resources.displayMetrics.density }
 
+    private var videoZoom = 1f
+    private var pinchingVideo = false
+    private val videoPinch by lazy {
+        android.view.ScaleGestureDetector(this, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: android.view.ScaleGestureDetector): Boolean {
+                videoZoom = (videoZoom * detector.scaleFactor).coerceIn(1f, 5f)
+                b.surface.scaleX = videoZoom
+                b.surface.scaleY = videoZoom
+                showGestureHint("Zoom ${(videoZoom * 100).toInt()} %", autoHide = true)
+                return true
+            }
+        }).apply { isQuickScaleEnabled = false }
+    }
+
     private fun setupGestures() {
         val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean { toggleControls(); return true }
@@ -969,6 +983,19 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
             }
         })
         b.root.setOnTouchListener { _, ev ->
+            if (isVideo) {
+                if (ev.actionMasked == MotionEvent.ACTION_DOWN) pinchingVideo = false
+                if (ev.pointerCount > 1 && !pinchingVideo) {
+                    pinchingVideo = true
+                    val cancel = MotionEvent.obtain(ev)
+                    cancel.action = MotionEvent.ACTION_CANCEL
+                    detector.onTouchEvent(cancel)
+                    cancel.recycle()
+                    endGesture()
+                }
+                videoPinch.onTouchEvent(ev)
+                if (pinchingVideo) return@setOnTouchListener true
+            }
             if (ev.actionMasked == MotionEvent.ACTION_DOWN &&
                 (ev.x < edgeGuardPx || ev.x > b.root.width - edgeGuardPx)
             ) {
