@@ -527,6 +527,7 @@ object Thumbs {
     internal fun permanentLibrary(ctx: Context): Boolean = ctx.getSharedPreferences("twig_plus_thumbnails", Context.MODE_PRIVATE).getBoolean("permanent_library", true)
     internal fun setPermanentLibrary(ctx: Context, enabled: Boolean) { ctx.getSharedPreferences("twig_plus_thumbnails", Context.MODE_PRIVATE).edit().putBoolean("permanent_library", enabled).apply() }
     internal fun hasStorageReserve(ctx: Context): Boolean = diskDir(ctx).usableSpace > 5L * 1024 * 1024 * 1024
+    internal fun hasCachedThumbnail(ctx: Context, file: XFile): Boolean = readDisk(ctx, keyOf(file)) != null
     internal fun cacheOnly(ctx: Context): Boolean = ctx.getSharedPreferences("twig_plus_thumbnails", Context.MODE_PRIVATE).getBoolean("cache_only", true)
     internal fun setCacheOnly(ctx: Context, enabled: Boolean) { ctx.getSharedPreferences("twig_plus_thumbnails", Context.MODE_PRIVATE).edit().putBoolean("cache_only", enabled).apply() }
 
