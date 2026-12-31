@@ -20,6 +20,7 @@ RESERVE = 20 * 1024**3
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 lock = threading.Lock()
 jobs = {}
+worker_lock = threading.Lock()
 MODES = {"x2": ("realesrgan-x4plus",4,2), "x4": ("realesrgan-x4plus",4,4),
          "anime": ("realesr-animevideov3",2,2)}
 
@@ -61,6 +62,16 @@ def run(job, args, folder, progress=None):
                 p.kill()
                 p.wait()
 
+def serial_work(job, path, mode):
+    with worker_lock:
+        if job["cancel"]:
+            job.update(state="cancelled")
+            return
+        try:
+            work(job, path, mode)
+        except Exception:
+            job.update(state="failed")
+
 def work(job, path, mode):
     folder = STORE/job["id"]
     folder.mkdir()
@@ -86,12 +97,16 @@ def work(job, path, mode):
         if not count: raise RuntimeError("No frames")
         model,scale,target=MODES[mode]
         job.update(state="enhance",progress=10)
+        started=time.monotonic()
         def progress():
-            job["progress"]=min(89,10+int(80*len(list(out.glob("*.png")))/count))
-        run(job,[str(AI/"realesrgan-ncnn-vulkan.exe"),"-i",subprocess.check_output(["wslpath","-w",str(inp)],text=True).strip(),"-o",subprocess.check_output(["wslpath","-w",str(out)],text=True).strip(),"-n",model,"-s",str(scale),"-g","0","-t","512","-f","png"],folder,progress)
+            completed=len(list(out.glob("*.png")))
+            job["progress"]=min(89,10+int(80*completed/count))
+            job["eta_seconds"]=int((time.monotonic()-started)*(count-completed)/completed) if completed else None
+        run(job,[str(AI/"realesrgan-ncnn-vulkan.exe"),"-i",subprocess.check_output(["wslpath","-w",str(inp)],text=True).strip(),"-o",subprocess.check_output(["wslpath","-w",str(out)],text=True).strip(),"-n",model,"-s",str(scale),"-g","0","-t","512","-j","2:2:2","-f","png"],folder,progress)
         if len(list(out.glob("*.png")))!=count: raise RuntimeError("Missing frames")
-        job.update(state="encode",progress=90)
+        job.update(state="encode",progress=90,eta_seconds=None)
         run(job,["/usr/bin/ffmpeg","-nostdin","-v","error","-framerate",fps,"-i",str(out/"%06d.png"),"-i",str(src),"-map","0:v:0","-map","1:a:0?","-vf",f"scale={w*target}:{h*target}","-c:v","libx264","-preset","fast","-crf","18","-pix_fmt","yuv420p","-c:a","aac","-shortest","-movflags","+faststart",str(folder/"enhanced.mp4")],folder)
+        if job["cancel"]: raise RuntimeError("Cancelled")
         job.update(state="done",progress=100)
     except Exception:
         job.update(state="cancelled" if job["cancel"] else "failed")
@@ -106,10 +121,12 @@ def start(req: Request):
     if not path or any(x in ("",".","..") for x in path.split("/")) or "\\" in path or req.mode not in MODES:
         raise HTTPException(400)
     with lock:
-        if any(j["state"] not in ("done","failed","cancelled") for j in jobs.values()): raise HTTPException(409)
+        for j in jobs.values():
+            if j["state"] not in ("done","failed","cancelled"):
+                j["cancel"]=True
         job={"id":uuid.uuid4().hex,"state":"queued","progress":0,"cancel":False}
         jobs[job["id"]]=job
-        threading.Thread(target=work,args=(job,path,req.mode),daemon=True).start()
+        threading.Thread(target=serial_work,args=(job,path,req.mode),daemon=True).start()
         return dict(job)
 
 @app.get("/api/jobs/{id}",dependencies=[Depends(auth)])
