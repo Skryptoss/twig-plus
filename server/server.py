@@ -127,3 +127,13 @@ def cancel(id:str):
 def video(id:str):
     if id not in jobs or jobs[id]["state"]!="done": raise HTTPException(404)
     return FileResponse(STORE/id/"enhanced.mp4",media_type="video/mp4")
+
+@app.post("/api/jobs/{id}/discard",dependencies=[Depends(auth)])
+def discard(id:str):
+    with lock:
+        job=jobs.get(id)
+        if job is None: raise HTTPException(404)
+        if job["state"] not in ("done","failed","cancelled"): raise HTTPException(409)
+        shutil.rmtree(STORE/id,ignore_errors=False)
+        del jobs[id]
+    return {"ok":True}
