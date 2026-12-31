@@ -79,8 +79,8 @@ android {
         applicationId = "com.twig.plus"
         minSdk = 24
         targetSdk = 34
-        versionCode = 337
-        versionName = "1.19.1-plus.4"
+        versionCode = (project.findProperty("twigVersionCode") as String?)?.toInt() ?: 338
+        versionName = "1.19.1-plus." + (versionCode!! - 333)
         vectorDrawables.useSupportLibrary = true
         languages?.let { resourceConfigurations += it }
         // AGP rejects having both `ndk.abiFilters` and `splits.abi` set at once, so
@@ -120,6 +120,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (keystoreProps != null) signingConfig = signingConfigs.getByName("release")
+        }
         release {
             isMinifyEnabled = true          // R8 code obfuscation / shrinking
             isShrinkResources = true        // resource shrinking
