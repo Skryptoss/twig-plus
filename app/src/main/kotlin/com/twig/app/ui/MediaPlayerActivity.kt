@@ -911,13 +911,52 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
     private var aiBusy = false
     private var aiResult: java.io.File? = null
     private var aiResultSource: String? = null
+    private var aiMode: String? = null
+    private var pendingAiSave: java.io.File? = null
+    private var pendingAiId: String? = null
+    private var closingAi = false
+
+    override fun finish() {
+        val result = pendingAiSave
+        if (result == null || closingAi || isFinishing) { super.finish(); return }
+        closingAi = true
+        AlertDialog.Builder(this).setTitle("Conserver la vidéo IA ?")
+            .setMessage(android.text.format.Formatter.formatFileSize(this, result.length()) + " sur le téléphone")
+            .setPositiveButton("Conserver") { _, _ -> pendingAiSave = null; super.finish() }
+            .setNegativeButton("Supprimer") { _, _ ->
+                pendingAiSave = null
+                result.delete()
+                val id = pendingAiId
+                if (id != null) Thread { runCatching { AiEnhance(applicationContext).discard(id) } }.start()
+                super.finish()
+            }.setOnCancelListener { closingAi = false }.show()
+    }
+
+    private fun playAi(result: java.io.File, mode: String) {
+        val p = player ?: return
+        aiResult = result
+        aiResultSource = file.scheme + ":" + file.path
+        aiMode = mode
+        enhancementMode = 0
+        applyEnhancement()
+        cancelSourceLoad()
+        val position = p.currentPosition
+        p.setMediaItem(MediaItem.fromUri(Uri.fromFile(result)))
+        p.seekTo(position)
+        p.prepare()
+    }
 
     private var aiRequestGeneration = 0
 
     private fun showEnhancementDialog() {
+        val client = AiEnhance(this)
+        val source = file.scheme + ":" + file.path
         val choices = arrayOf("Original", "Haute qualité", "IA ×2 rapide", "IA ×4 qualité")
+        for (i in 2..3) client.cached(source, if (i == 2) "x2" else "x4")?.let { choices[i] += " ✓ · " + android.text.format.Formatter.formatFileSize(this, it.length()) }
+        val selected = if (aiResultSource == source && aiResult != null) { if (aiMode == "x4") 3 else 2 } else if (enhancementMode == 2) 1 else 0
         AlertDialog.Builder(this).setTitle("HD+ – Amélioration vidéo")
-            .setItems(choices) { _, which ->
+            .setSingleChoiceItems(choices, selected) { dialog, which ->
+                dialog.dismiss()
                 when (which) {
                     0, 1 -> {
                         enhancementMode = if (which == 0) 0 else 2
@@ -962,8 +1001,10 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
             showAiMessage("IA disponible pour les vidéos Nextcloud WebDAV"); return
         }
         val client = AiEnhance(this)
-        if (!client.configured()) { configureAi(); return }
         val target = file
+        val source = target.scheme + ":" + target.path
+        client.cached(source, mode)?.let { playAi(it, mode); return }
+        if (!client.configured()) { configureAi(); return }
         AlertDialog.Builder(this).setTitle("Amélioration IA")
             .setMessage("Lancer le traitement de cette vidéo ?")
             .setNegativeButton(android.R.string.cancel, null)
@@ -983,38 +1024,14 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
                             val eta = state.optLong("eta_seconds", -1)
                             b.btnEnhancement.text = "IA " + state.getInt("progress") + "%" + if (eta >= 0) " · " + ((eta + 59) / 60) + " min" else ""
                             if (phase == "done") {
-                                val result = withContext(Dispatchers.IO) { client.download(id) }
+                                val result = withContext(Dispatchers.IO) { client.download(id, source, mode) }
                                 if (generation != aiRequestGeneration) return@launch
                                 if (file.scheme == target.scheme && file.path == target.path) {
-                                    val p = player
-                                    if (p != null) {
-                                        aiResult = result
-                                        aiResultSource = target.scheme + ":" + target.path
-                                        cancelSourceLoad()
-                                        val position = p.currentPosition
-                                        p.setMediaItem(MediaItem.fromUri(Uri.fromFile(result)))
-                                        p.seekTo(position)
-                                        p.prepare()
-                                        showAiMessage("Vidéo IA prête")
-                                    }
+                                    playAi(result, mode)
+                                    pendingAiSave = result
+                                    pendingAiId = id
+                                    showAiMessage("Vidéo IA prête · " + android.text.format.Formatter.formatFileSize(this@MediaPlayerActivity, result.length()))
                                 } else showAiMessage("Vidéo IA téléchargée")
-                                AlertDialog.Builder(this@MediaPlayerActivity)
-                                    .setTitle("Vidéo IA prête")
-                                    .setMessage("Conserver la vidéo améliorée ou la supprimer pour libérer de la place ?")
-                                    .setPositiveButton("Conserver") { _, _ -> showAiMessage("Vidéo conservée") }
-                                    .setNegativeButton("Supprimer") { _, _ ->
-                                        if (aiResult == result) {
-                                            aiResult = null
-                                            aiResultSource = null
-                                            player?.let { p -> loadSource(p, b.surface.holder, audioDisabled, p.currentPosition) }
-                                        }
-                                        lifecycleScope.launch {
-                                            try {
-                                                withContext(Dispatchers.IO) { client.discard(id) }
-                                                showAiMessage("Vidéo IA supprimée")
-                                            } catch (e: Exception) { showAiMessage("Suppression impossible : " + e.message) }
-                                        }
-                                    }.setCancelable(false).show()
                                 break
                             }
                             if (phase == "failed" || phase == "cancelled") {
@@ -1040,7 +1057,7 @@ class MediaPlayerActivity : TwigActivity(), SurfaceHolder.Callback {
         val p = player ?: return
         val effects: List<androidx.media3.common.Effect> = when (enhancementMode) {
             1 -> listOf(androidx.media3.effect.GaussianBlur(0.55f))
-            2 -> listOf(androidx.media3.effect.GaussianBlur(0.75f), androidx.media3.effect.Contrast(0.08f))
+            2 -> listOf(androidx.media3.effect.Contrast(0.22f))
             3 -> listOf(androidx.media3.effect.GaussianBlur(1.1f), androidx.media3.effect.Contrast(0.12f))
             else -> emptyList()
         }
